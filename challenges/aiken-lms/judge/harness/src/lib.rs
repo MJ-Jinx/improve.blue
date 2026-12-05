@@ -17,6 +17,7 @@
 //! only when it is a small integer or a boolean (see [`describe`]).
 
 pub mod iface;
+pub mod lms;
 
 use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
