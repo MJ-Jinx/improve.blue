@@ -254,10 +254,15 @@ mod tests {
         // runs on its own thread so that a wrong park fails the test (the
         // channel times out) instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let printer = std::thread::spawn(move || {
             assert!(crate::watchdog::claim_verdict());
             print_and_exit();
             tx.send(()).unwrap();
+            // Kept alive as in the binaries (the printer exits the process,
+            // it never ends first): a thread that ended may hand its
+            // pthread_t to the next one, which would then pass as the printer.
+            let _ = hold.recv();
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("the printer's own thread must be let through");
@@ -266,6 +271,8 @@ mod tests {
         let other = std::thread::spawn(print_and_exit);
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!other.is_finished());
+        release.send(()).unwrap();
+        printer.join().unwrap();
     }
 
     #[test]
