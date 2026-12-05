@@ -22,51 +22,71 @@ sources = [
   "https://github.com/Ryun1/auto-research-challenge-builder/issues/122",
 ]
 
-# [[metrics]]: enable with cb ≥ 0.2.0 (the release).
-# [[metrics]]
-# key = "fee_ratio"
-# label = "Fee ratio vs the reference"
-# unit = "×"
-# better = "higher"
-#
-# [[metrics]]
-# key = "script_bytes"
-# label = "Script size"
-# unit = "bytes"
-# better = "lower"
-#
-# [[metrics]]
-# key = "cpu_mean"
-# label = "CPU per signature (mean)"
-# unit = "steps"
-# better = "lower"
-#
-# [[metrics]]
-# key = "mem_mean"
-# label = "Memory per signature (mean)"
-# unit = "units"
-# better = "lower"
-#
-# [[metrics]]
-# key = "cpu_max"
-# label = "CPU, worst signature"
-# unit = "steps"
-# better = "lower"
-#
-# [[metrics]]
-# key = "mem_max"
-# label = "Memory, worst signature"
-# unit = "units"
-# better = "lower"
-#
-# [[metrics]]
-# key = "fits_tx"
-# label = "Fits one transaction"
-# unit = ""
-# better = ""
-#
-# [[metrics]]
-# key = "fidelity_wrapper_fee"
-# label = "Fee inside the example validator"
-# unit = "lovelace"
-# better = "lower"
+# What bench measures, named for the site (cb >= 0.2.0). The keys are the ones bench writes
+# in a run's `metrics`; fee_ratio is the score.
+[[metrics]]
+key = "fee_ratio"
+label = "Fee ratio vs the reference"
+unit = "×"
+better = "higher"
+
+[[metrics]]
+key = "exec_fee_ratio"
+label = "Execution-fee ratio vs the reference"
+unit = "×"
+better = "higher"
+
+[[metrics]]
+key = "ref_script_fee_lovelace"
+label = "Reference-script fee"
+unit = "lovelace"
+better = "lower"
+
+[[metrics]]
+key = "script_bytes"
+label = "Script size"
+unit = "bytes"
+better = "lower"
+
+[[metrics]]
+key = "cpu_mean"
+label = "CPU per signature (mean)"
+unit = "steps"
+better = "lower"
+
+[[metrics]]
+key = "mem_mean"
+label = "Memory per signature (mean)"
+unit = "units"
+better = "lower"
+
+[[metrics]]
+key = "cpu_max"
+label = "CPU, worst signature"
+unit = "steps"
+better = "lower"
+
+[[metrics]]
+key = "mem_max"
+label = "Memory, worst signature"
+unit = "units"
+better = "lower"
+
+[[metrics]]
+key = "fits_tx"
+label = "Fits one transaction"
+unit = ""
+better = ""
+
+[[metrics]]
+key = "fidelity_wrapper_fee"
+label = "Fee inside the example validator (mean)"
+unit = "lovelace"
+better = "lower"
+note = "Reported, never ranked: the candidate run inside judge/wrapper/ (a stateful-lock Plutus V3 validator), execution plus the reference-script fee of both scripts."
+
+[[metrics]]
+key = "fidelity_wrapper_exec_fee"
+label = "Execution fee inside the example validator (mean)"
+unit = "lovelace"
+better = "lower"
