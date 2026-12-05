@@ -1,15 +1,17 @@
-# UPLC kit
+# aiken-lms
 
-This directory is a challenge template: `cb new <slug> --family resource --kit uplc`
-copies it to `challenges/<slug>/`, replacing the slug token (the word SLUG
-between two at-signs) with the slug in every text file. A
+This challenge was made from the UPLC kit of `cb` (`KIT_VERSION`). A
 submission is a Plutus V3 program, flat-encoded, as hex text in
 `program.flat.hex`. The judge checks that it is a program a Cardano node at
 protocol version 11 would accept, runs it on Data arguments, checks every
 result and prices each run as mainnet would.
 
-This README is for the challenge maker. Participants read `SUBMITTING.md`;
-their coding agent is handed `PROMPT.md`.
+This README is for anyone who wants to know exactly what is judged and how:
+participants, their coding agents and reviewers. To take part, follow
+`SUBMITTING.md`; a coding agent is handed `PROMPT.md`. The section
+"aiken-lms" below is the challenge; the sections after it are the kit's own
+description of the judge, written for a challenge maker and the same in
+every challenge made from the kit.
 
 This copy is the aiken-lms challenge: the program verifies one LMS (RFC
 8554) signature, and the score is how cheaply it does so. The section
@@ -36,7 +38,9 @@ constant (not Data). The contract:
   key (a changed byte, a wrong length, a typecode or level count that does
   not match the bytes that follow, in the key, the signature or both): the
   program returns −1. An evaluation error is accepted in place of −1 only
-  in the `shape` class (a key or a signature of the wrong length).
+  in the `shape` class (a key or a signature of the wrong length). A key or
+  signature of the right length whose typecode names a parameter set with
+  other lengths still needs −1, not an error.
 - A signature that is genuinely valid under another RFC 8554 parameter set
   (another L, H or W) is outside the contract: no case tests one, and either
   answer is accepted.
@@ -68,9 +72,11 @@ in this order:
 
 The workload `bench` scores is 64 valid signatures at random leaves of
 another key drawn from the seed, on random messages; every one expects its
-leaf index. `judge/bin/cases --seed N --set verify|workload [--raw]`
-prints either set as a cases file for `uplc-judge eval` and `differential`
-(ids `<class>.<i>`; verify and bench name the same case `<class>[<i>]`).
+leaf index. `judge/bin/cases --seed N --set verify` (or `--set workload`, and `--raw`
+for the byte strings alone) prints either set as a cases file for
+`uplc-judge eval` and `differential`, each case's arguments the key, the
+message and the signature as hex bytes (ids `<class>.<i>`; verify and bench
+name the same case `<class>[<i>]`).
 Every expectation is checked against an independent Python reference
 (`judge/crosscheck/lms_ref.py`). Two kinds of evidence show that the classes
 catch lazy verifiers: the six wrong programs in `preflight/broken/`, real
@@ -154,7 +160,7 @@ the committed hex.
 
 `judge/kit/` (`uplc-kit`, the generic judge and `uplc-judge`) and the
 generic harness (`harness/src/lib.rs`, `src/bin/verify.rs`,
-`src/bin/bench.rs`) are the kit's, the same in every challenge. The
+`src/bin/bench.rs`, `src/bin/wrapper-cases.rs`) are the kit's, the same in every challenge. The
 reference, the cost model and the cases are the maintainer's. A submission
 changes only `program.flat.hex` and `src/`.
 
@@ -439,6 +445,7 @@ read.
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
+| `judge/bin/cases --seed N --set verify\|workload [--raw]` | `{"cases": [{"id": "<class>.<i>", "args": [{"bytes": "<pk>"}, {"bytes": "<msg>"}, {"bytes": "<sig>"}]}, …]}`, the same for the same seed; with `--raw`, `{"cases": [{"id", "pk", "msg", "sig", "expect"}]}` (hex, and q or `"-1\|error"`) for the Python cross-check |
 | `judge/bin/wrapper-cases --seed N` | `{"cases": [{"id": "w0", "args": [{"cbor": "<context>"}]}, …]}`, the same for the same seed; a bad argument is `{"error": "usage: …"}` with exit 2 |
 | `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |
@@ -484,7 +491,7 @@ platform; its log always ends with one JSON line.
 `setup.sh` builds the frozen judge (`judge/`, on `uplc =1.1.24` from the
 committed `Cargo.lock`) once per judge source hash into
 `${CB_UPLC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cb-uplc-judge}/<key>/bin/`
-and copies `uplc-judge`, `verify`, `bench` and `wrapper-cases` (mode 755)
+and copies `uplc-judge`, `verify`, `bench`, `wrapper-cases` and `cases` (mode 755)
 into `judge/bin/`.
 The key is the first 16 hex characters of the sha256 of the sorted per-file
 sha256 list of `judge/` (relative paths, excluding `target/` and `bin/`)

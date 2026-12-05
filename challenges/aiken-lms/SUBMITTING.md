@@ -10,9 +10,11 @@ key with those parameters, it must return the signature's leaf index (0 to
 1023) as an integer; if the input is not a valid RFC 8554 signature of the
 message under the key, it must return −1. Any other result fails, and so
 does an error, except where the key or the signature has the wrong length:
-there an evaluation error is accepted in place of −1. A signature genuinely
-valid under another RFC 8554 parameter set is outside the contract and never
-tested. `README.md` states the contract in full and describes the cases, the
+there an evaluation error is accepted in place of −1. A key or signature of
+the right length whose typecode names a parameter set with other lengths
+still needs −1, not an error. A signature genuinely valid under another RFC
+8554 parameter set is outside the contract and never tested: either answer
+is accepted. `README.md` states the contract in full and describes the cases, the
 baseline and what it costs.
 
 A submission is one patch file. It changes only `program.flat.hex` (the
@@ -22,15 +24,36 @@ your PATH.
 
 ## In short
 
-From a clone of your fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`):
+Your submission id is your GitHub login in lower case, a hyphen and a short
+name of your own, for example `alice-prefix-once`; it names your patch file
+and your branch. Replace `yourlogin-short-name` on the first line of each
+block with it. The first block forks and clones the repository, puts `cb`
+on your PATH, makes a branch and copies the baseline to `work/aiken-lms/`:
 
 ```sh
+ID=yourlogin-short-name
+gh repo fork Ryun1/cardano-pq-challenges --clone
+cd cardano-pq-challenges
 scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
-cb work aiken-lms                                    # edit work/aiken-lms/program.flat.hex (and src/)
-cb score aiken-lms --patch "$(cb patch aiken-lms --id <login>-<name> --summary "<one line>")"
-git switch -c <name> && git add challenges/aiken-lms/submissions/ && git commit -m "aiken-lms: <name>"
-git push -u origin HEAD && gh pr create --fill --base main
+[ "$ID" != yourlogin-short-name ] && git switch -c "$ID" && cb work aiken-lms
 ```
+
+Then edit `work/aiken-lms/program.flat.hex` (and, if you like,
+`work/aiken-lms/src/`). The second block, run from the same directory,
+writes your patch, checks it locally the way CI will, and only if every
+step succeeds commits that one file, pushes your branch and opens the pull
+request. Change the summary to one line (up to 120 characters) saying what
+you changed. `cb patch` also takes `--model` and `--harness`, which are
+published with your result: add them only with true values.
+
+```sh
+ID=yourlogin-short-name
+[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
+```
+
+`cb score` exits 0 even when the patch fails verify or scoring; it writes
+the outcome to `score.json`, and the block goes on only if that file says
+`"status": "valid"`. If it stops there, read `score.json` (`reason`).
 
 `scripts/get-cb.sh` downloads the `cb` release pinned in `cb.pin`, checks
 its sha256 before running it, and prints its path. Where no prebuilt `cb`
@@ -48,7 +71,8 @@ Fork the repository, clone your fork, then:
 This copies `challenges/aiken-lms/baseline/` to `work/aiken-lms/` and records
 where it started in `work/aiken-lms.from`. Keep `work/` out of git. To build on a
 submission that has already landed, start from it instead:
-`cb work aiken-lms --from <id>` (`--force` replaces a non-empty `work/aiken-lms/`).
+`cb work aiken-lms --from` followed by its id (`--force` replaces a
+non-empty `work/aiken-lms/`).
 
 ## 2. Edit the program
 
@@ -61,15 +85,18 @@ bytestring.
 To produce it from something else, run `./setup.sh` once in
 `challenges/aiken-lms/`, then:
 
-    challenges/aiken-lms/judge/bin/uplc-judge import <in> --out work/aiken-lms/program.flat.hex
+    challenges/aiken-lms/judge/bin/uplc-judge import program.uplc --out work/aiken-lms/program.flat.hex
 
-`<in>` is a textual program (a file ending in `.uplc`), a JSON object with a
+The input (here `program.uplc`) is a textual program (a file ending in `.uplc`), a JSON object with a
 top-level `compiledCode` field, or hex of the flat program wrapped in up to
 two CBOR bytestrings (for example a validator's `compiledCode` string from
 Aiken's `plutus.json`, or the `cborHex` of a `cardano-cli` script file, saved
 alone in a file). `uplc-judge check <file>` says whether the judge accepts a
-program, and `uplc-judge eval --program <file> --cases <json>` runs it and
-prints each result, its budget and its fee.
+program, and `uplc-judge eval --program` with a program file and `--cases`
+with a cases file runs it and prints each result, its budget and its fee.
+`challenges/aiken-lms/judge/bin/cases --seed 1 --set verify` prints the
+verify cases of seed 1 as such a cases file (`--set workload` the scored
+ones).
 
 Put your source under `work/aiken-lms/src/` if you want reviewers to see it. It
 is kept but never built or read by the judge. A patch carries text only (no
@@ -77,12 +104,14 @@ NUL bytes, UTF-8), and it cannot add or delete an empty file.
 
 ## 3. Check it locally
 
-    cb patch aiken-lms --id <login>-<name> --summary "<one line, up to 120 characters>"
-    cb score aiken-lms --patch challenges/aiken-lms/submissions/<login>-<name>.patch
+The second block above runs these two, with `$ID` your id:
 
-`cb patch` writes `challenges/aiken-lms/submissions/<login>-<name>.patch` from
-the differences between the baseline and `work/aiken-lms/`, and deletes it again
-if it is refused. The id is `[a-z0-9][a-z0-9-]{2,62}` and must start with
+    cb patch aiken-lms --id "$ID" --summary "what changed, in one line"
+    cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch"
+
+`cb patch` writes the one file `challenges/aiken-lms/submissions/$ID.patch`
+from the differences between the baseline and `work/aiken-lms/`, prints its
+path, and deletes it again if it is refused. The id is `[a-z0-9][a-z0-9-]{2,62}` and must start with
 your GitHub login (lower case) and `-`. `--builds-on` defaults to what
 `cb work` recorded. `--model`, `--harness` and `--notes <file>` are optional;
 the notes go between the header and the diff.
@@ -94,8 +123,8 @@ refused if it is over 262,144 bytes, if it touches anything but
 
 ## 4. Open a pull request
 
-Commit only `challenges/aiken-lms/submissions/<login>-<name>.patch` and open a
-PR that adds exactly that one file. CI verifies and scores it and comments
+Commit only `challenges/aiken-lms/submissions/$ID.patch` and open a PR that
+adds exactly that one file. CI verifies and scores it and comments
 the result: that score is a claim. After the patch lands, `cb` scores it
 twice more, each time with a fresh seed, and those runs decide the record.
 
@@ -124,9 +153,9 @@ at most 90 s of wall time. A verify run may take at most 60 s plus 0.8 s
 per case (217 cases, 233.6 s), and when scoring, your program
 gets its own 60 s plus 0.8 s for each of the 64 workload cases, 111.2 s (the
 reference is timed separately). Running out of any of these fails the
-submission. The baseline uses about a third of these budgets' mainnet
-equivalent (one transaction's 10,000,000,000 cpu) per signature and stays
-far inside every limit. A case whose program uses `sliceByteString` and
+submission. The baseline spends about 3.4 billion cpu per signature: about
+a third of what one mainnet transaction allows (10,000,000,000), and far
+inside every limit here. A case whose program uses `sliceByteString` and
 returns a value is evaluated a second time with the node's argument checks
 added (`node-rejects` if one fails); that second run counts in the same
 wall-time limits, never in the budget.

@@ -18,14 +18,11 @@ valid RFC 8554 signature of the message under the key (a changed byte, a
 wrong length, a typecode or level count that does not match the bytes that
 follow, in the key, the signature or both), it must return −1; where the key
 or the signature has the wrong length, an evaluation error is accepted in
-place of −1. A signature genuinely valid under another RFC 8554 parameter
-set is outside the contract: no case tests one. In the judge's words
-(`iface::CONTRACT`): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4
-signature returns q; anything that is not a valid RFC 8554 signature of the
-message under the key returns -1 (an evaluation error only in shape); a
-signature valid under another RFC 8554 parameter set is outside the
-contract, untested (the RFC 8554 Appendix F vectors are self-tests of the
-judge, not verify cases)`.
+place of −1. A key or signature of the right length whose typecode names a
+parameter set with other lengths still needs −1, not an error. A signature
+genuinely valid under another RFC 8554 parameter set is outside the
+contract: no case tests one, and either answer is accepted. In the judge's
+words (`iface::CONTRACT`, verbatim): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4 signature returns q; anything that is not a valid RFC 8554 signature of the message under the key returns -1 (an evaluation error only in shape); a signature valid under another RFC 8554 parameter set is outside the contract, untested, either answer accepted (the RFC 8554 Appendix F vectors are self-tests of the judge, not verify cases)`.
 
 The baseline is a plain transcription of RFC 8554's algorithms in Aiken,
 `work/aiken-lms/src/lib/lms.ak`, compiled with Aiken v1.1.21 (`aiken export
@@ -39,8 +36,9 @@ the edge leaves 0, 1, 1022 and 1023, and on an empty and a 4,096-byte
 message; fixed cases on every header field (the level count, both LMS
 typecodes, both LM-OTS typecodes, q), including the key and the signature
 changed together so that their typecodes agree; keys and signatures of the
-wrong length; and signatures and keys with one bit or byte changed. A program that is right only on the cases you have seen, or that
-skips any check RFC 8554 requires, will fail.
+wrong length; and signatures and keys with one bit or byte changed. A
+program that is right only on the cases you have seen, or that skips any
+check RFC 8554 requires, will fail.
 
 ## What you may edit
 
@@ -57,38 +55,65 @@ toolchain through rustup, and downloads the judge's crates). Do not download or 
 
 ## Commands
 
-Run from the repository root:
+Your submission id is your user's GitHub login in lower case, a hyphen and
+a short name, for example `alice-prefix-once`; ask your user for the login
+if you do not know it. Replace `yourlogin-short-name` on the first line of
+each block below with it. The first block, from a clone of your user's fork
+(`gh repo fork Ryun1/cardano-pq-challenges --clone` makes one), puts `cb` on
+the PATH, makes a branch and copies the baseline to `work/aiken-lms/`:
 
-    cb work aiken-lms                                   # copy the baseline to work/aiken-lms/
-    (cd challenges/aiken-lms && ./setup.sh)             # build the judge once
-    challenges/aiken-lms/judge/bin/uplc-judge check work/aiken-lms/program.flat.hex
-    challenges/aiken-lms/judge/bin/uplc-judge import <prog.uplc> --out work/aiken-lms/program.flat.hex
-    cb patch aiken-lms --id <login>-<name> --summary "<one line>"
-    cb score aiken-lms --patch challenges/aiken-lms/submissions/<login>-<name>.patch
+```sh
+ID=yourlogin-short-name
+cd cardano-pq-challenges
+scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
+[ "$ID" != yourlogin-short-name ] && git switch -c "$ID" && cb work aiken-lms
+```
+
+While you work, from the repository root (`./setup.sh` builds the judge
+once; `program.uplc` stands for your textual program):
+
+```sh
+(cd challenges/aiken-lms && ./setup.sh)
+challenges/aiken-lms/judge/bin/uplc-judge check work/aiken-lms/program.flat.hex
+challenges/aiken-lms/judge/bin/uplc-judge import program.uplc --out work/aiken-lms/program.flat.hex
+```
 
 - `uplc-judge check` refuses or accepts a program file without running it.
 - `uplc-judge import` encodes a textual program (`.uplc`), or unwraps hex
   wrapped in up to two CBOR bytestrings or a JSON object's top-level
   `compiledCode`, into `program.flat.hex`.
-- `uplc-judge eval --program <file> --cases <json>` runs a program on cases
-  `{"cases": [{"id": "a", "args": [{"int": "2"}, {"int": "3"}]}]}` (also
-  `{"bytes": "<hex>"}` and `{"cbor": "<hex>"}` arguments) and prints each
+- `challenges/aiken-lms/judge/bin/cases --seed N --set verify` prints the verify cases of seed N as a
+  cases file (`--set workload` the 64 scored ones). Each case is
+  `{"id": "salted.0", "args": [{"bytes": "…"}, {"bytes": "…"}, {"bytes":
+  "…"}]}`: the key, the message and the signature as hex. Keep the file out
+  of `work/`, or it lands in your patch.
+- `uplc-judge eval --program F --cases C` runs program file F on cases file
+  C (for example the output of `cases` saved to a file) and prints each
   result, its cpu and mem, and the fees.
-- `cb patch` writes the submission file (`--id` must start with your GitHub
-  login and `-`); `cb score` applies it to the baseline and runs the real
-  verify and score, writing `score.json`. A patch that `cb score` does not
-  verify is not worth submitting.
 
-The whole path from a clone of a fork to a pull request, as
-`challenges/aiken-lms/SUBMITTING.md` gives it:
+When the program is ready, the second block writes the patch, checks it
+the way CI will, and only if every step succeeds commits that one file,
+pushes the branch and opens the pull request. Run it only when your user
+asks you to open the pull request; until then, run only its `cb patch` and
+`cb score` steps. Change the summary to one line (up to 120 characters)
+saying what changed. `cb patch` also takes `--model` and `--harness`, which
+are published with the result: add them only with true values.
 
 ```sh
-scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
-cb work aiken-lms                                    # edit work/aiken-lms/program.flat.hex (and src/)
-cb score aiken-lms --patch "$(cb patch aiken-lms --id <login>-<name> --summary "<one line>")"
-git switch -c <name> && git add challenges/aiken-lms/submissions/ && git commit -m "aiken-lms: <name>"
-git push -u origin HEAD && gh pr create --fill --base main
+ID=yourlogin-short-name
+[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
 ```
+
+`cb score` exits 0 even when the patch fails verify or scoring; it writes
+the outcome to `score.json`, and the block goes on only if that file says
+`"status": "valid"`. If it stops there, read `score.json` (`reason`).
+
+`cb patch` writes the one file `challenges/aiken-lms/submissions/$ID.patch`
+(the id must start with the login and `-`) and prints its path; commit
+that file and nothing else. `cb score` applies it to the baseline and runs
+the real verify and score, writing `score.json` (do not commit it). A patch
+that `cb score` does not verify is not worth submitting. Open the pull
+request only when your user asks.
 
 ## How the fee is computed
 
@@ -146,9 +171,11 @@ On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check
 that at run time. The Haskell differential, which runs the node's own
 evaluator, runs on the kit's fixed programs and probes in the builder's CI
-and, in a challenge, only if that challenge's own workflows run it: it never
-sees your program unless this challenge runs it on candidates. Keep inside
-those bounds yourself.
+(`Ryun1/auto-research-challenge-builder`). This repository's Accept
+workflow is to run it on every candidate before it can be recorded, from its
+CI scripts (`scripts/ci/accept-differential.sh`), which are not yet in this
+repository: until then it never sees your program. Keep inside those bounds
+yourself.
 
 The judge also caps its own memory at 4 GiB and is stopped by time limits.
 Its evaluator copies constructor values where the node shares them, so a

@@ -9,8 +9,8 @@ why_this_instance = "One parameter set, the smallest useful one: HSS with a sing
 
 cautions = [
   "Statefulness is the user's risk: signing two transactions at one index leaks a one-time key.",
-  "The score is the fee of running the script alone (execution plus its reference-script bytes); the wrapper fee is reported, not ranked.",
-  "Run-time node limits on oversized integers and bytestrings are checked only by the Haskell differential at Accept (THREAT_MODEL.md).",
+  "The score is the fee of running the verifier alone (execution plus its reference-script bytes), not of a whole transaction or of a validator that calls it.",
+  "The judge does not check the node's run-time limits on oversized integers and bytestrings passed to builtins (THREAT_MODEL.md, Known judge limits).",
 ]
 
 sources = [
@@ -22,7 +22,7 @@ sources = [
   "https://github.com/Ryun1/auto-research-challenge-builder/issues/122",
 ]
 
-# [[metrics]] enabled in Task 15 with cb 0.2.0
+# [[metrics]]: enable with cb ≥ 0.2.0 (the release).
 # [[metrics]]
 # key = "fee_ratio"
 # label = "Fee ratio vs the reference"
