@@ -5,7 +5,7 @@ into `main`, like any other maintainer change (`CONTRIBUTING.md`); the
 commands use the GitHub CLI (`gh`) from a full clone of this repository.
 How the workflows fit together is in the README ("How judging works") and
 in the builder's
-[pipeline documentation](https://github.com/Ryun1/auto-research-challenge-builder/blob/cb-v0.2.0/docs/pipeline.md).
+[pipeline documentation](https://github.com/Ryun1/auto-research-challenge-builder/blob/cb-v0.3.0/docs/pipeline.md).
 
 ## Launching a challenge
 
@@ -153,6 +153,7 @@ Launch it as above. Before that, know what is still single-challenge:
   the script); CI's challenges job skips only aiken-lms's `cb preflight`
   (`--skip-preflight aiken-lms`, R01 runs it), so a new challenge's preflight
   still runs there, and `scripts/test/docs.test.sh` checks aiken-lms's
-  `SUBMITTING.md` and `PROMPT.md` only.
+  `SUBMITTING.md`, `PROMPT.md`, `RULES.md`, `SCORING.md` and `SAFETY.md`
+  only.
 - The daily limit counts an account's Submission runs across all
   challenges.
