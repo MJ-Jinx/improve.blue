@@ -142,8 +142,16 @@ else fail no_network_fails_cleanly "rc=$RC err=$ERR"; fi
 
 # 8 and the other malformed pins: exit 4 before any network access.
 badpin() { # name, then the pin's content
+  printf '%s' "$2" >"$T/pins/$1"
+  badpin_file "$1"
+}
+badpin_raw() { # name, then a printf format for the pin (for bytes a shell string cannot hold, like NUL)
+  # shellcheck disable=SC2059 # the format is the point
+  printf "$2" >"$T/pins/$1"
+  badpin_file "$1"
+}
+badpin_file() { # name: $T/pins/<name> is refused with exit 4, before any network access
   local name=$1
-  printf '%s' "$2" >"$T/pins/$name"
   fresh
   run PATH="$T/stub:$PATH" CB_PIN="$T/pins/$name" "$GET"
   if [ "$RC" = 4 ] && [[ $ERR == *"bad cb.pin"* ]] && [ ! -e "$T/curl-called" ] && no_leftovers "$T/dest"; then
@@ -171,6 +179,14 @@ badpin two_part_version "version=9.9"$'\n'"$L"$'\n'"$M"$'\n'
 badpin duplicate_key "version=9.9.9"$'\n'"version=9.9.9"$'\n'"$L"$'\n'"$M"$'\n'
 badpin unknown_key "version=9.9.9"$'\n'"url=https://example.com"$'\n'"$L"$'\n'"$M"$'\n'
 badpin empty ""
+# Bytes the shell would silently drop or a reader might mis-handle.
+badpin_raw nul_after_version "version=9.9.9\\000\\n$L\\n$M\\n"
+badpin_raw nul_in_comment "# a\\000b\\nversion=9.9.9\\n$L\\n$M\\n"
+badpin_raw nul_alone_on_a_line "version=9.9.9\\n\\000\\n$L\\n$M\\n"
+badpin_raw control_byte "version=9.9.9\\001\\n$L\\n$M\\n"
+badpin_raw del_byte "# \\177\\nversion=9.9.9\\n$L\\n$M\\n"
+badpin_raw high_byte "version=9.9.9\\n$L\\n$M\\n# \\377\\n"
+badpin_raw form_feed "version=9.9.9\\n\\f\\n$L\\n$M\\n"
 fresh
 run PATH="$T/stub:$PATH" CB_PIN="$T/pins/does-not-exist" "$GET"
 if [ "$RC" = 4 ] && [ ! -e "$T/curl-called" ]; then ok "bad_pin (missing_file)"
@@ -307,13 +323,79 @@ if [ "$prc" = 0 ] && [ "$(sha "$T/dest/cb")" = "$H" ] && ! has "$T/dest" '.cb.pa
   ! has "$T/dest" '.cb.version.*'; then ok concurrent_runs_are_safe
 else fail concurrent_runs_are_safe "rc=$prc $(cat "$T"/par.*.err)"; fi
 
-# bump-cb.sh, with gh and curl stubbed: both sources must agree.
+# Hash tools: shasum if present, else sha256sum, else refuse before the network.
+# Each case runs with a PATH of only the tools get-cb.sh needs.
+mkpath() { # dir, then tool names to link from this machine
+  local dir=$1 t p
+  shift
+  mkdir -p "$dir"
+  for t in "$@"; do
+    p=$(command -v "$t" || true)
+    [ -n "$p" ] || {
+      echo "test setup: no $t" >&2
+      exit 1
+    }
+    ln -sf "$p" "$dir/$t"
+  done
+}
+TOOLS="bash dirname wc tr grep mkdir mktemp chmod mv rm head cut cat touch"
+# shellcheck disable=SC2086 # word-split on purpose
+mkpath "$T/path-sum" $TOOLS curl
+# shellcheck disable=SC2086
+mkpath "$T/path-none" $TOOLS
+ln -sf "$T/stub/curl" "$T/path-none/curl" # records a call, fails
+real_sum=$(command -v sha256sum || true)
+if [ -z "$real_sum" ] && [ -x /sbin/sha256sum ]; then real_sum=/sbin/sha256sum; fi
+if [ -n "$real_sum" ]; then
+  printf '#!/bin/sh\ntouch %s\nexec %s "$@"\n' "'$T/sha256sum-used'" "'$real_sum'" >"$T/path-sum/sha256sum"
+else # no sha256sum on this machine: one that answers like it
+  printf '#!/bin/sh\ntouch %s\nexec %s -a 256 "$@"\n' "'$T/sha256sum-used'" "'$(command -v shasum)'" >"$T/path-sum/sha256sum"
+fi
+chmod 755 "$T/path-sum/sha256sum"
+fresh
+run PATH="$T/path-sum" "$GET"
+if [ "$RC" = 0 ] && [ "$OUT" = "$T/dest/cb" ] && [ -e "$T/sha256sum-used" ] && [ "$(sha "$T/dest/cb")" = "$H" ]; then
+  ok only_sha256sum_is_used
+else fail only_sha256sum_is_used "rc=$RC err=$ERR"; fi
+fresh
+run PATH="$T/path-none" "$GET"
+if [ "$RC" = 3 ] && [[ $ERR == *shasum* ]] && [[ $ERR == *sha256sum* ]] && [ ! -e "$T/curl-called" ] &&
+  no_leftovers "$T/dest"; then ok no_hash_tool_is_refused_before_the_network
+else fail no_hash_tool_is_refused_before_the_network "rc=$RC err=$ERR"; fi
+for kind in empty garbage failing; do
+  mkdir -p "$T/stub-$kind"
+  case $kind in
+    empty) printf '#!/bin/sh\ncat >/dev/null\n' ;;
+    garbage) printf '#!/bin/sh\ncat >/dev/null\necho "ZZ  -"\n' ;;
+    failing) printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' ;;
+  esac >"$T/stub-$kind/shasum"
+  chmod 755 "$T/stub-$kind/shasum"
+  fresh
+  run PATH="$T/stub-$kind:$PATH" "$GET"
+  if [ "$RC" = 3 ] && [[ $ERR == *"gave no sha256"* ]] && [[ $ERR != *mismatch* ]] && no_leftovers "$T/dest" &&
+    [ ! -e "$T/executed" ]; then ok "hash_tool_${kind}_output_is_a_tool_failure"
+  else fail "hash_tool_${kind}_output_is_a_tool_failure" "rc=$RC err=$ERR"; fi
+done
+
+# bump-cb.sh, with gh (answering from JSON fixtures through the real jq) and curl stubbed.
+JQ=$(command -v jq)
 H2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-mkdir -p "$T/stub-bump"
+C40=cccccccccccccccccccccccccccccccccccccccc
+G40=dddddddddddddddddddddddddddddddddddddddd
+BOT='github-actions[bot]'
+mkdir -p "$T/stub-bump" "$T/gh"
 cat >"$T/stub-bump/gh" <<EOF
 #!/bin/sh
-printf '%s\n' "\$@" >'$T/gh-args'
-cat '$T/gh-out'
+printf '%s\n' "\$2" >>'$T/gh-calls'
+case "\$2" in
+  */releases/tags/*) f='$T/gh/release.json' ;;
+  */git/ref/tags/*) f='$T/gh/ref.json' ;;
+  */git/tags/*) f='$T/gh/tag.json' ;;
+  *) f=/nonexistent ;;
+esac
+[ "\$1" = api ] && [ "\$3" = --jq ] || exit 9
+[ -f "\$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+exec '$JQ' -r "\$4" "\$f"
 EOF
 cat >"$T/stub-bump/curl" <<EOF
 #!/bin/sh
@@ -322,46 +404,125 @@ while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 cat '$T/sums' >"\$out"
 EOF
 chmod 755 "$T/stub-bump/gh" "$T/stub-bump/curl"
-bump() { # gh-output, sums, version
-  printf '%s' "$1" >"$T/gh-out"
-  printf '%s' "$2" >"$T/sums"
-  cp "$T/pins/good" "$T/bump.pin"
-  run PATH="$T/stub-bump:$PATH" CB_PIN="$T/bump.pin" "$BUMP" "$3"
+# release <immutable> <author> <linux-uploader> <linux-digest> <mac-uploader> <mac-digest> [extra asset name]
+release() {
+  # shellcheck disable=SC2016 # $imm etc. are jq variables
+  "$JQ" -n --argjson imm "$1" --arg au "$2" --arg ul "$3" --arg dl "$4" --arg um "$5" --arg dm "$6" --arg x "${7:-}" '{
+    immutable: $imm, author: {login: $au}, created_at: "2026-12-05T01:32:21Z", published_at: "2026-12-05T01:51:48Z",
+    assets: ([{name: "cb-aarch64-apple-darwin", uploader: {login: $um}, digest: $dm},
+              {name: "cb-x86_64-unknown-linux-gnu", uploader: {login: $ul}, digest: $dl},
+              {name: "SHA256SUMS", uploader: {login: "github-actions[bot]"}, digest: "sha256:\("e" * 64)"}]
+             + (if $x == "" then [] else [{name: $x, uploader: {login: "github-actions[bot]"}, digest: "sha256:\("f" * 64)"}] end))}' \
+    >"$T/gh/release.json"
 }
-GHOUT="cb-aarch64-apple-darwin sha256:$H2
-cb-x86_64-unknown-linux-gnu sha256:$A64
-SHA256SUMS sha256:$H
-"
+lightweight() {
+  printf '{"object":{"type":"commit","sha":"%s"}}\n' "$C40" >"$T/gh/ref.json"
+  printf '{}\n' >"$T/gh/tag.json"
+}
+annotated() { # type the tag object points to
+  printf '{"object":{"type":"tag","sha":"%s"}}\n' "$G40" >"$T/gh/ref.json"
+  printf '{"object":{"type":"%s","sha":"%s"}}\n' "$1" "$C40" >"$T/gh/tag.json"
+}
 SUMS="$A64  cb-x86_64-unknown-linux-gnu
 $H2  cb-aarch64-apple-darwin
 "
-bump "$GHOUT" "$SUMS" 1.2.3
+good_release() {
+  release true "$BOT" "$BOT" "sha256:$A64" "$BOT" "sha256:$H2"
+  lightweight
+  printf '%s' "$SUMS" >"$T/sums"
+}
+bump() { # version, then NAME=VALUE overrides
+  local v=$1
+  shift
+  cp "$T/pins/good" "$T/bump.pin"
+  : >"$T/gh-calls"
+  run PATH="$T/stub-bump:$PATH" CB_PIN="$T/bump.pin" "$@" "$BUMP" "$v"
+}
+refused() { # name, stderr needle: exit 1, the needle in stderr, cb.pin byte-identical
+  if [ "$RC" = 1 ] && [[ $ERR == *"$2"* ]] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok "$1"
+  else fail "$1" "rc=$RC err=$ERR"; fi
+}
 expect="# cb release pinned by this repository: scripts/get-cb.sh checks these before running anything.
 # Bump with scripts/dev/bump-cb.sh <version>; review the diff.
 version=1.2.3
 x86_64-unknown-linux-gnu=$A64
 aarch64-apple-darwin=$H2"
+
+good_release
+bump 1.2.3
+if [ "$RC" = 0 ] && [ "$(cat "$T/bump.pin")" = "$expect" ] && [ -z "$ERR" ] &&
+  [ "$(sed -n 1p "$T/gh-calls")" = repos/Ryun1/auto-research-challenge-builder/releases/tags/cb-v1.2.3 ] &&
+  [ "$(sed -n 2p "$T/gh-calls")" = repos/Ryun1/auto-research-challenge-builder/git/ref/tags/cb-v1.2.3 ] &&
+  grep -qx 'https://github.com/Ryun1/auto-research-challenge-builder/releases/download/cb-v1.2.3/SHA256SUMS' "$T/bump-curl-args" &&
+  [[ $OUT == *"commit $C40"* ]] && [[ $OUT == *"created 2026-12-05T01:32:21Z, published 2026-12-05T01:51:48Z"* ]]; then
+  ok bump_writes_the_pin_when_every_check_passes
+else fail bump_writes_the_pin_when_every_check_passes "rc=$RC out=$OUT err=$ERR pin=$(cat "$T/bump.pin")"; fi
+
+good_release
+annotated commit
+bump 1.2.3
 if [ "$RC" = 0 ] && [ "$(cat "$T/bump.pin")" = "$expect" ] &&
-  [ "$(sed -n 2p "$T/gh-args")" = repos/Ryun1/auto-research-challenge-builder/releases/tags/cb-v1.2.3 ] &&
-  grep -qx 'https://github.com/Ryun1/auto-research-challenge-builder/releases/download/cb-v1.2.3/SHA256SUMS' "$T/bump-curl-args"; then
-  ok bump_writes_the_pin_when_sources_agree
-else fail bump_writes_the_pin_when_sources_agree "rc=$RC err=$ERR pin=$(cat "$T/bump.pin")"; fi
-bump "$GHOUT" "$H  cb-x86_64-unknown-linux-gnu
+  [ "$(sed -n 3p "$T/gh-calls")" = "repos/Ryun1/auto-research-challenge-builder/git/tags/$G40" ] &&
+  [[ $OUT == *"commit $C40 (annotated tag object $G40)"* ]]; then ok bump_follows_an_annotated_tag
+else fail bump_follows_an_annotated_tag "rc=$RC out=$OUT err=$ERR"; fi
+annotated tree
+bump 1.2.3
+refused bump_tag_not_pointing_to_a_commit_is_refused "does not point to a commit"
+
+good_release
+printf '{"message":"Not Found"}\n' >"$T/gh/ref.json"
+bump 1.2.3
+refused bump_unresolved_tag_is_refused "does not resolve"
+mv "$T/gh/ref.json" "$T/gh/ref.missing"
+bump 1.2.3
+refused bump_missing_tag_is_refused "does not resolve"
+
+good_release
+release false "$BOT" "$BOT" "sha256:$A64" "$BOT" "sha256:$H2"
+bump 1.2.3
+refused bump_mutable_release_is_refused "not immutable"
+bump 1.2.3 CB_BUMP_ALLOW_MUTABLE=1
+if [ "$RC" = 0 ] && [[ $ERR == *"WARNING: release cb-v1.2.3 is NOT immutable"* ]] &&
+  [ "$(cat "$T/bump.pin")" = "$expect" ] && [[ $OUT == *"immutable: false"* ]]; then
+  ok bump_mutable_release_with_override_warns_and_proceeds
+else fail bump_mutable_release_with_override_warns_and_proceeds "rc=$RC err=$ERR"; fi
+
+good_release
+release true "mallory" "$BOT" "sha256:$A64" "$BOT" "sha256:$H2"
+bump 1.2.3
+refused bump_wrong_release_author_is_refused "made by mallory, not github-actions[bot]"
+release true "$BOT" "$BOT" "sha256:$A64" "mallory" "sha256:$H2"
+bump 1.2.3
+refused bump_wrong_uploader_is_refused "cb-aarch64-apple-darwin was uploaded by mallory"
+release true "$BOT" "$BOT" "sha256:$A64" "$BOT" "sha256:$(printf '%s' "$H2" | tr b B)"
+bump 1.2.3
+refused bump_uppercase_digest_is_refused "no sha256 digest"
+release true "$BOT" "$BOT" "sha256:${A64%?}" "$BOT" "sha256:$H2"
+bump 1.2.3
+refused bump_short_digest_is_refused "no sha256 digest"
+release true "$BOT" "mallory" "sha256:$A64" "$BOT" "sha256:$H2" \
+  "x"$'\n'"asset"$'\t'"cb-x86_64-unknown-linux-gnu"$'\t'"$BOT"$'\t'"sha256:$A64"
+bump 1.2.3
+refused bump_newline_in_an_asset_name_cannot_forge_a_row "uploaded by mallory"
+
+good_release
+printf '%s' "$H  cb-x86_64-unknown-linux-gnu
 $H2  cb-aarch64-apple-darwin
-" 1.2.3
-if [ "$RC" = 1 ] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok bump_disagreement_writes_nothing
-else fail bump_disagreement_writes_nothing "rc=$RC err=$ERR"; fi
-bump "cb-x86_64-unknown-linux-gnu sha256:$A64
-" "$SUMS" 1.2.3
-if [ "$RC" = 1 ] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok bump_missing_asset_writes_nothing
-else fail bump_missing_asset_writes_nothing "rc=$RC err=$ERR"; fi
-bump "$GHOUT" "$SUMS$A64  cb-aarch64-apple-darwin
-" 1.2.3
-if [ "$RC" = 1 ] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok bump_duplicate_sums_line_writes_nothing
-else fail bump_duplicate_sums_line_writes_nothing "rc=$RC err=$ERR"; fi
-rm -f "$T/gh-args"
-bump "$GHOUT" "$SUMS" '1.2;id'
-if [ "$RC" != 0 ] && [ ! -e "$T/gh-args" ] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok bump_bad_version_is_refused
+" >"$T/sums"
+bump 1.2.3
+refused bump_disagreement_writes_nothing "the release API says $A64, SHA256SUMS says $H"
+good_release
+"$JQ" '.assets |= map(select(.name != "cb-aarch64-apple-darwin"))' "$T/gh/release.json" >"$T/gh/r2"
+mv "$T/gh/r2" "$T/gh/release.json"
+bump 1.2.3
+refused bump_missing_asset_writes_nothing "exactly one asset cb-aarch64-apple-darwin"
+good_release
+printf '%s%s  cb-aarch64-apple-darwin\n' "$SUMS" "$A64" >"$T/sums"
+bump 1.2.3
+refused bump_duplicate_sums_line_writes_nothing "SHA256SUMS does not list exactly one cb-aarch64-apple-darwin"
+good_release
+bump '1.2;id'
+if [ "$RC" != 0 ] && [ ! -s "$T/gh-calls" ] && cmp -s "$T/bump.pin" "$T/pins/good"; then ok bump_bad_version_is_refused
 else fail bump_bad_version_is_refused "rc=$RC err=$ERR"; fi
 
 # 10

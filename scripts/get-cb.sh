@@ -11,7 +11,8 @@
 # trusted: anything but the pinned bytes is refused and leaves nothing behind.
 #
 # Exit codes: 0 ok; 1 sha256 or `cb --version` mismatch; 2 download failed;
-# 3 no prebuilt binary for this platform (build from source, as printed);
+# 3 cannot run here: no prebuilt binary for this platform (build from source,
+# as printed), or no working sha256 tool (shasum or sha256sum);
 # 4 bad cb.pin; 5 bad usage.
 #
 # Overrides, for tests only: CB_PIN, CB_DEST, CB_URL_BASE, CB_UNAME_S,
@@ -49,8 +50,9 @@ bad_pin() { die 4 "bad cb.pin: $1 ($pin)"; }
 if LC_ALL=C grep -q "$(printf '\r')" "$pin"; then
   bad_pin "carriage return found: use LF line endings"
 fi
-if [ -n "$(LC_ALL=C tr -d '\n -~' <"$pin")" ]; then
-  bad_pin "only printable ASCII, spaces and LF line endings are allowed"
+# Counted, not captured: $(...) would drop NUL bytes and hide them.
+if [ "$(LC_ALL=C tr -d '\n -~' <"$pin" | wc -c | tr -d ' ')" != 0 ]; then
+  bad_pin "only printable ASCII, spaces and LF line endings are allowed (no NUL, tab or other control bytes)"
 fi
 re_version='^[0-9]+\.[0-9]+\.[0-9]+$'
 re_hash='^[0-9a-f]{64}$'
@@ -118,6 +120,24 @@ if [ "$target" = x86_64-unknown-linux-gnu ]; then
   fi
 fi
 
+# The sha256 tool, also before any network access. shasum comes with perl,
+# which minimal Linux images (containers, some WSL images) lack.
+if command -v shasum >/dev/null 2>&1; then
+  hasher=(shasum -a 256)
+elif command -v sha256sum >/dev/null 2>&1; then
+  hasher=(sha256sum)
+else
+  die 3 "no sha256 tool: install shasum (perl) or sha256sum (coreutils)"
+fi
+# sha256_of <file>: sets HASH to the file's sha256, or exits 3 if the tool
+# fails or prints anything but 64 lower-case hex digits.
+sha256_of() {
+  local out
+  out=$("${hasher[@]}" <"$1" 2>/dev/null) || out=''
+  HASH=${out%% *}
+  [[ $HASH =~ $re_hash ]] || die 3 "${hasher[0]} gave no sha256 for $1"
+}
+
 # The destination.
 dest_in=${CB_DEST:-$repo/.cb/bin}
 case "$dest_in" in
@@ -126,12 +146,6 @@ esac
 mkdir -p -- "$dest_in"
 dest=$(CDPATH='' cd -- "$dest_in" && pwd)
 cb="$dest/cb"
-
-sha256() {
-  local h
-  h=$(shasum -a 256 <"$1")
-  printf '%s\n' "${h%% *}"
-}
 
 part=''
 vpart=''
@@ -146,10 +160,13 @@ trap 'exit 143' TERM
 
 # 2. Reuse a verified binary.
 reuse=false
-if [ -f "$cb" ] && [ "$(sha256 "$cb")" = "$expected" ] &&
+if [ -f "$cb" ] && [ -r "$cb" ] &&
   [ "$(cat -- "$dest/cb.version" 2>/dev/null || true)" = "$version" ]; then
-  reuse=true
-  chmod 755 "$cb" # verified above; artifacts and copies can drop the mode
+  sha256_of "$cb"
+  if [ "$HASH" = "$expected" ]; then
+    reuse=true
+    chmod 755 "$cb" # verified above; artifacts and copies can drop the mode
+  fi
 fi
 
 if ! $reuse; then
@@ -161,9 +178,9 @@ if ! $reuse; then
     die 2 "download failed: $url"
   fi
   # 4. Verify before anything else touches it.
-  actual=$(sha256 "$part")
-  if [ "$actual" != "$expected" ]; then
-    die 1 "sha256 mismatch for cb-$target: expected $expected, got $actual"
+  sha256_of "$part"
+  if [ "$HASH" != "$expected" ]; then
+    die 1 "sha256 mismatch for cb-$target: expected $expected, got $HASH"
   fi
   # 5. Only now: executable, in place, recorded.
   chmod 755 "$part"
