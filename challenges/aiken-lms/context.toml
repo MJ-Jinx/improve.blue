@@ -1,4 +1,4 @@
-# Why this challenge matters, shown on the public site (#101). The site is
+# Why this challenge matters, shown on the public site. The site is
 # public: write to be published.
 
 one_line = "Verify LMS (RFC 8554) hash-based signatures in a Plutus V3 script as cheaply as possible."

@@ -30,7 +30,7 @@
 //! compared with the case's expected value.
 
 use crate::lms::{self, pk_off, sig_off, Key, Signed, PK_LEN, SIG_LEN};
-use crate::{Case, Expect};
+use crate::{Case, Expect, WrapperCase};
 use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
 use rand_chacha::ChaCha20Rng;
@@ -51,8 +51,11 @@ use uplc_kit::watchdog::TimeLimits;
 /// The judge's own time-limit message wins over `cb`'s one-hour timeout on a
 /// verify or bench run only while the run's limits sum to at most an hour:
 /// `verify` up to 4,425 cases (60 + 4,425 × 0.8 = 3,600 s), `bench` up to a
-/// workload of 2,175 (2 × (60 + 2,175 × 0.8) = 3,600 s). Beyond that, a run
-/// that reaches the hour is ended by `cb` and counted as infra.
+/// workload of 2,175 (2 × (60 + 2,175 × 0.8) = 3,600 s) without a wrapper.
+/// The wrapper's runs come after, in a third phase of their own (60 s + 0.8 s
+/// per wrapper case); aiken-lms has no wrapper cases yet ([`wrapper_cases`]),
+/// so that phase evaluates nothing. Beyond that, a run that reaches the hour
+/// is ended by `cb` and counted as infra.
 pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 
 /// The contract in one line (see the module doc), for messages.
@@ -598,4 +601,19 @@ pub fn verify_cases(seed: u64) -> Vec<Case> {
 /// spike_cases(seed, 64) as cases of class "workload", args [B pk, B msg, B sig], expect Int(q).
 pub fn workload(seed: u64) -> Vec<Case> {
     workload_lms(seed).iter().map(LmsCase::to_case).collect()
+}
+
+/// The wrapper `bench` applies the candidate to, relative to the challenge
+/// directory. Missing or unreadable, `bench` still scores and reports
+/// `fidelity_wrapper_fee: null` with the reason. Until this challenge has
+/// its own wrapper, the file is the kit's toy wrapper, unused: see
+/// [`wrapper_cases`].
+pub const WRAPPER: &str = "judge/wrapper/wrapper.flat.hex";
+
+/// The mock ScriptContexts `bench` runs `[[wrapper candidate] context]` on
+/// (`fidelity_wrapper_fee`, reported, never ranked). None yet: `bench`
+/// reports `fidelity_wrapper_fee: null` with `fidelity_wrapper_error` "the
+/// challenge has no wrapper cases", and the score is unchanged.
+pub fn wrapper_cases(_seed: u64) -> Vec<WrapperCase> {
+    Vec::new()
 }

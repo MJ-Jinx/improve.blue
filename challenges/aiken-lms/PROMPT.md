@@ -126,7 +126,10 @@ the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes 
   or more than 90 s of wall time in one case. A verify run may take at most
   60 s + 0.8 s per case (217 cases, 233.6 s), and when
   scoring, your program gets its own 60 s + 0.8 s per workload case (64
-  cases, 111.2 s).
+  cases, 111.2 s). A case whose program uses `sliceByteString` and
+  returns a value is evaluated a second time, with the node's argument
+  checks added (it fails `node-rejects` if one fails); that second run
+  counts in the same wall-time limits, never in the budget.
 - Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`
   and `node-rejects` (a call the node would reject) are failures even where
   an error is expected. Stay away from the edges where the judge's evaluator
@@ -141,5 +144,14 @@ the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes 
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check
-that at run time, but the Haskell differential, which runs the node's own
-evaluator in CI, can. Do not rely on it.
+that at run time. The Haskell differential, which runs the node's own
+evaluator, runs on the kit's fixed programs and probes in the builder's CI
+and, in a challenge, only if that challenge's own workflows run it: it never
+sees your program unless this challenge runs it on candidates. Keep inside
+those bounds yourself.
+
+The judge also caps its own memory at 4 GiB and is stopped by time limits.
+Its evaluator copies constructor values where the node shares them, so a
+program that is cheap on the budget can still run out of memory or time
+here; such a program is rejected (`memory-limit`, `judge-died` or a time
+limit), not retried.

@@ -257,6 +257,25 @@ impl Costs {
             * FEE_UNITS_PER_LOVELACE as u128
     }
 
+    /// The reference-script fee of one transaction that runs the scripts of
+    /// `flat_bytes` bytes of flat each (a candidate and its wrapper, say), in
+    /// units of 1e-7 lovelace. The ledger prices a transaction's reference
+    /// scripts by their total size, so the tier applies to the sum of their
+    /// `ref_script_bytes`: past `REF_SCRIPT_TIER_BYTES` in total it is
+    /// `u128::MAX`. Below, the sum of each script's `ref_script_fee_e7`.
+    pub fn ref_scripts_fee_e7(&self, flat_bytes: &[usize]) -> u128 {
+        let total = flat_bytes
+            .iter()
+            .fold(0usize, |s, &b| s.saturating_add(ref_script_bytes(b)));
+        if total > REF_SCRIPT_TIER_BYTES {
+            return u128::MAX;
+        }
+        // Below 2^15 · 2^64 · 2^24: no overflow.
+        total as u128
+            * self.min_fee_ref_script_cost_per_byte as u128
+            * FEE_UNITS_PER_LOVELACE as u128
+    }
+
     /// The fee of one run, in units of 1e-7 lovelace: the execution fee of
     /// `u` plus the reference-script fee of `flat_bytes` (saturating).
     pub fn total_fee_e7(&self, u: ExUnits, flat_bytes: usize) -> u128 {
@@ -267,6 +286,15 @@ impl Costs {
     /// A fee in 1e-7 lovelace as lovelace, for display only.
     pub fn e7_to_lovelace(e7: u128) -> f64 {
         e7 as f64 / FEE_UNITS_PER_LOVELACE as f64
+    }
+
+    /// The mean of `n` fees (n > 0) summing to `sum_e7` 1e-7 lovelace, in
+    /// lovelace, for display only: the exact quotient, its integer part and
+    /// its remainder each converted once (never rounded to 1e-7 first).
+    /// The one mean fee the judge prints: `bench`'s wrapper metric and
+    /// `uplc-judge eval`'s summary both use it.
+    pub fn mean_lovelace(sum_e7: u128, n: u128) -> f64 {
+        Costs::e7_to_lovelace(sum_e7 / n) + Costs::e7_to_lovelace(sum_e7 % n) / n as f64
     }
 
     /// The fee in lovelace, for display only; rank with `fee_e7`.
@@ -286,6 +314,16 @@ mod tests {
     use pallas_primitives::conway::Language;
     use uplc::ast::{NamedDeBruijn, Program};
     use uplc::machine::cost_model::ExBudget;
+
+    #[test]
+    fn the_mean_fee_is_the_exact_quotient_never_rounded_first() {
+        // 10 / 3 = 3.33… units of 1e-7: not 3e-7 (rounded to the unit).
+        let third = Costs::mean_lovelace(10, 3);
+        assert!((third - 10.0 / 3e7).abs() < 1e-20, "{third}");
+        assert_ne!(third, 3e-7);
+        assert!((Costs::mean_lovelace(20_000_005, 2) - 1.000_000_25).abs() < 1e-15);
+        assert_eq!(Costs::mean_lovelace(3_268_766_112, 3), 108.958_870_4);
+    }
 
     #[test]
     fn the_pinned_model_loads() {
@@ -311,7 +349,7 @@ mod tests {
         assert_eq!(c.min_fee_ref_script_cost_per_byte, 15);
     }
 
-    #[test] // Ruling K3
+    #[test]
     fn the_reference_script_fee_is_15_lovelace_per_wrapped_byte() {
         let c = mainnet().unwrap();
         // The CBOR bytestring header: 1 byte below 24, 2 below 256, 3 below 65,536.
@@ -338,6 +376,19 @@ mod tests {
         // 25,597 B of flat are 25,600 B charged, the last linear size.
         assert_eq!(c.ref_script_fee_e7(25_597), 25_600 * 15 * 10_000_000);
         assert_eq!(c.ref_script_fee_e7(25_598), u128::MAX);
+        // Several scripts in one transaction: the tier is on their total.
+        assert_eq!(c.ref_scripts_fee_e7(&[]), 0);
+        assert_eq!(
+            c.ref_scripts_fee_e7(&[18, 14]),
+            c.ref_script_fee_e7(18) + c.ref_script_fee_e7(14)
+        );
+        assert_eq!(c.ref_scripts_fee_e7(&[25_597]), c.ref_script_fee_e7(25_597));
+        assert_eq!(
+            c.ref_scripts_fee_e7(&[16_384, 9_210]),
+            25_600 * 15 * 10_000_000
+        );
+        assert_eq!(c.ref_scripts_fee_e7(&[16_384, 9_211]), u128::MAX);
+        assert_eq!(c.ref_scripts_fee_e7(&[usize::MAX, usize::MAX]), u128::MAX);
         let base = ExUnits {
             cpu: 548_004,
             mem: 2_068,
@@ -507,8 +558,10 @@ mod tests {
         (used.cpu, used.mem, shown)
     }
 
-    // Review Focus 3. Budgets from the spike's probes/results.tsv, rows
-    // "1.1.24 with_protocol(11)". What proves protocol 11 is in effect are the
+    // Proves the pinned cost model is protocol 11's, all 350 parameters.
+    // Budgets measured before the kit was written, by a separate evaluator on
+    // uplc 1.1.24 (`eval_as_with_protocol(PlutusV3, 11, …)`, its
+    // probes/results.tsv rows "1.1.24 with_protocol(11)"). What proves protocol 11 is in effect are the
     // probes whose budget differs at protocol 10: divideInteger small by big
     // (PV10: 165,948 cpu), appendString (PV10: 24,063,900 / 1,004) and `case`
     // on a bool (PV10: an error). quotientInteger is the control: it costs the

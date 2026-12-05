@@ -6,7 +6,9 @@
 //! - exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: …", "cases": n}`,
 //!   `{"ok": false, "detail": "program refused (<code>): <detail>"}`,
 //!   `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` (missing
-//!   or unreadable), or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`;
+//!   or unreadable), `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`,
+//!   or, past the judge's memory cap (`uplc_kit::memory`),
+//!   `{"ok": false, "detail": "memory-limit: <text>"}`;
 //! - exit 2, not the candidate's fault: `{"ok": false, "infra": true, "detail": "…"}`
 //!   (no or a bad `CB_SEED`, a cost-model error, a case argument past a
 //!   node limit, a time limit before the first case, a judge fault).
@@ -18,7 +20,11 @@ use harness::{
 use serde_json::{json, Value};
 use std::panic::{self, AssertUnwindSafe};
 use uplc_kit::costs;
+use uplc_kit::memory::{self, CappedAlloc, MEMORY_CAP, MEMORY_LIMIT, MEMORY_LIMIT_TEXT};
 use uplc_kit::watchdog::{self, Progress};
+
+#[global_allocator]
+static HEAP: CappedAlloc = CappedAlloc::new(MEMORY_CAP);
 
 fn infra(detail: impl Into<String>) -> (u8, Value) {
     (
@@ -36,7 +42,7 @@ fn run() -> (u8, Value) {
         Ok(c) => c,
         Err(e) => return infra(format!("cost model: {e}")),
     };
-    let hex = match read_program_file(CANDIDATE) {
+    let hex = match read_program_file(CANDIDATE, &costs) {
         Ok(h) => h,
         // A missing or unreadable candidate is the candidate's failure; the
         // OS error text is not published.
@@ -78,6 +84,8 @@ fn run() -> (u8, Value) {
 }
 
 fn main() {
+    let detail = format!("{MEMORY_LIMIT}: {MEMORY_LIMIT_TEXT}");
+    memory::prepare(&json!({"ok": false, "detail": detail}));
     quiet_panics("verify");
     let (code, v) = panic::catch_unwind(AssertUnwindSafe(run))
         .unwrap_or_else(|_| infra("the judge panicked (details on stderr)"));

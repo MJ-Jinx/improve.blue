@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use uplc_kit::costs::Costs;
 
 const BASE: &str = "01010022337006eb4008cdc01bad00148001";
 const BASE_TEXT: &str = "(program 1.1.0 (lam a (lam b [(builtin addInteger) [(builtin unIData) a] [(builtin addInteger) [(builtin unIData) b] (con integer 0)]])))";
@@ -97,7 +98,7 @@ fn eval_check_and_import_print_one_json_object() {
     assert_eq!(s["cpu_mean"], 548_004.0);
     assert_eq!(s["fits_tx"], true);
     assert_eq!(s["fee_mean_lovelace"], 158.8346884);
-    // Ruling K3: 18 bytes of flat are 19 bytes charged at 15 lovelace.
+    // 18 bytes of flat are 19 bytes charged at 15 lovelace.
     assert_eq!(s["ref_script_fee_lovelace"], 285.0);
     assert_eq!(s["total_fee_mean_lovelace"], 443.8346884);
 
@@ -200,7 +201,7 @@ fn import_handles_double_wrapping_and_refuses_what_verify_refuses() {
 
     // Deep text nesting is refused before the recursive parser sees it, even
     // when a comment or a string would hide brackets from a scan that knew
-    // the syntax (review fix 3). Every bracket counts.
+    // the syntax. Every bracket counts.
     let n = 150_001;
     for (name, text) in [
         (
@@ -291,17 +292,19 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
     assert_eq!(s["cpu_mean"], 372_424.0);
     // (2068 + 132 + 2069) / 3 = 1423
     assert_eq!(s["mem_mean"], 1_423.0);
-    // Fees in 1e-7 lovelace: 1588346884 + 226443324 + 1589325604, / 3, to the nearest.
+    // Fees in 1e-7 lovelace: 1588346884 + 91192524 + 1589226704, / 3, as
+    // the exact quotient (`Costs::mean_lovelace`, as bench's wrapper metric).
     let fees: u128 = [(548_004u128, 2_068u128), (20_844, 132), (548_424, 2_069)]
         .iter()
         .map(|(cpu, mem)| cpu * 721 + mem * 577_000)
         .sum();
-    let mean_e7 = (fees + 1) / 3;
-    assert_eq!(s["fee_mean_lovelace"], mean_e7 as f64 / 1e7);
+    assert_eq!(fees, 3_268_766_112);
+    assert_eq!(s["fee_mean_lovelace"], Costs::mean_lovelace(fees, 3));
+    assert_eq!(s["fee_mean_lovelace"], 108.958_870_4);
     assert_eq!(s["ref_script_fee_lovelace"], 285.0);
     assert_eq!(
         s["total_fee_mean_lovelace"],
-        (mean_e7 + 2_850_000_000) as f64 / 1e7
+        Costs::mean_lovelace(fees + 3 * 2_850_000_000, 3)
     );
 
     // A wrapper: the toy's arguments come from the wrapper's own constants.
@@ -350,6 +353,42 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
         "{v}"
     );
     assert!(v["detail"].as_str().unwrap().starts_with("the wrapper"));
+
+    // The reference-script tier is on the two scripts' total size, as the
+    // ledger prices a transaction's reference scripts: each program below
+    // the 16,384-byte cap, together past 25,600 bytes, is exit 2.
+    let padded = |name: &str, head: &str, pad: usize| {
+        let t = d.file(
+            &format!("{name}.uplc"),
+            format!(
+                "(program 1.1.0 {head} [(lam p x) (con bytestring #{})])))",
+                "00".repeat(pad)
+            ),
+        );
+        let out = d.path(&format!("{name}.flat.hex"));
+        let (code, v) = judge(&["import", &t, "--out", &out]);
+        assert_eq!(code, 0, "{v}");
+        (out, v["script_bytes"].as_u64().unwrap())
+    };
+    let (big, big_bytes) = padded("big", "(lam x (lam b", 16_000);
+    let (bigw, bigw_bytes) = padded("bigw", "(lam f (lam x", 9_600);
+    assert!(big_bytes + 3 + bigw_bytes + 3 > 25_600);
+    let (code, v) = judge(&["eval", "--program", &big, "--cases", &none]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = judge(&[
+        "eval",
+        "--program",
+        &big,
+        "--cases",
+        &none,
+        "--wrapper",
+        &bigw,
+    ]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(
+        v["error"],
+        "the scripts together are past the reference-script fee's first tier"
+    );
 
     // Bad cases files are exit 2 with one JSON object, never a panic.
     let deep = format!("{}00", "81".repeat(100_000));
@@ -448,7 +487,7 @@ fn eval_stops_an_infinite_loop_at_the_cap() {
     assert!(started.elapsed().as_secs() < 60);
 }
 
-#[test] // Review fix 1: large results are digests, and the output stays small
+#[test] // Large results are digests, and the output stays small
 fn large_results_are_digests_and_the_output_stays_small() {
     let d = Dir::new("big");
     let dbl = "(lam x [[(builtin appendByteString) x] x])";
@@ -477,7 +516,7 @@ fn large_results_are_digests_and_the_output_stays_small() {
     assert_eq!(r["sha256"].as_str().unwrap().len(), 64);
 }
 
-#[test] // Review fix 2: fixed error text, the same budget in every build
+#[test] // Evaluator errors are fixed text, with the same budget in every build
 fn evaluator_errors_are_fixed_text_through_the_binary() {
     let d = Dir::new("errors");
     let src = d.file(
@@ -501,6 +540,53 @@ fn evaluator_errors_are_fixed_text_through_the_binary() {
         (c["cpu"].clone(), c["mem"].clone()),
         (json!(13_269), json!(104))
     );
+}
+
+#[test] // eval reports the guarded verdict
+fn eval_reports_node_rejects_for_a_slice_the_node_would_reject() {
+    let d = Dir::new("node-rejects");
+    let cases = d.file(
+        "c.json",
+        json!({"cases": [{"id": "s", "args": []}]}).to_string(),
+    );
+    let mut outcomes = Vec::new();
+    for start in ["9223372036854775807", "9223372036854775808"] {
+        let src = d.file(
+            &format!("s{start}.uplc"),
+            format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer {start})] \
+                 (con integer 1)] (con bytestring #0000)])"
+            ),
+        );
+        let flat = d.path(&format!("s{start}.flat.hex"));
+        assert_eq!(judge(&["import", &src, "--out", &flat]).0, 0);
+        let (code, v) = judge(&["eval", "--program", &flat, "--cases", &cases]);
+        assert_eq!(code, 0, "{v}");
+        outcomes.push(v["cases"][0].clone());
+    }
+    assert_eq!(outcomes[0]["result"], json!({"bytes": ""}));
+    assert_eq!(outcomes[1]["result"]["code"], "node-rejects");
+    // The cost is the unguarded run's: the same at both starts.
+    assert_eq!(
+        (&outcomes[0]["cpu"], &outcomes[0]["mem"]),
+        (&outcomes[1]["cpu"], &outcomes[1]["mem"])
+    );
+}
+
+#[test] // indexArray cannot be a divergence probe
+fn indexarray_cannot_be_probed_the_judge_refuses_it() {
+    // The text form does not parse (the crate's parser has no array
+    // builtins), and the flat form is refused by tag (89-91, program.rs).
+    let d = Dir::new("indexarray");
+    let src = d.file(
+        "a.uplc",
+        "(program 1.1.0 [[(builtin indexArray) [(builtin listToArray) \
+         (con (list integer) [1])]] (con integer 0)])",
+    );
+    let out = d.path("a.flat.hex");
+    let (code, v) = judge(&["import", &src, "--out", &out]);
+    assert_eq!((code, v["refusal"].as_str()), (1, Some("parse")), "{v}");
+    assert!(!Path::new(&out).exists());
 }
 
 /// [(lam x [x x]) (lam x [x x])]: loops until the cap stops it.

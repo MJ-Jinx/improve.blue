@@ -14,12 +14,6 @@
 # the override can never fetch the real executable.
 set -Eeuo pipefail
 
-# Every failure prints the one JSON object: commands whose failure is not
-# handled where they run end here rather than in a bare `set -e` exit.
-trap 'finish 2 "unexpected failure at line $LINENO of fetch-uplc.sh"' ERR
-
-here=$(cd "$(dirname "$0")" && pwd)
-
 # A JSON string's content: backslashes and quotes escaped, control characters dropped.
 esc() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -31,6 +25,13 @@ finish() {
   printf '{"ok": false, "detail": "%s"}\n' "$(esc "$2")"
   exit "$1"
 }
+
+# Every failure prints the one JSON object: commands whose failure is not
+# handled where they run end here rather than in a bare `set -e` exit.
+# Installed only now, so the trap never names a function not yet defined.
+trap 'finish 2 "unexpected failure at line $LINENO of fetch-uplc.sh"' ERR
+
+here=$(cd "$(dirname "$0")" && pwd)
 
 [ $# -eq 1 ] && [ -n "$1" ] || finish 2 "usage: fetch-uplc.sh <dir>"
 dir=$1

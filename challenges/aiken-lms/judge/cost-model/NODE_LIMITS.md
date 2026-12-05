@@ -7,12 +7,13 @@ checks. This file lists each rule, the plutus source it comes from, the refusal
 code and the test that pins it.
 
 The source is plutus at tag `1.65.0.0` (cardano-node 11.1.0–11.1.2). Node
-11.1.3 uses plutus 1.70.0.0, and consensus requires it to agree at PV11. Local
-copies live in the spike, under
-`/Users/ryan/auto-research/aiken-lms-spike/cost-model-research/src/`. They are
-named `<Module>_1.65.hs` there. Files marked † are not among the local copies.
-They were read with
-`gh api 'repos/IntersectMBO/plutus/contents/<path>?ref=1.65.0.0'`.
+11.1.3 uses plutus 1.70.0.0, and consensus requires it to agree at PV11. Every
+file below is in the repository `IntersectMBO/plutus` at tag `1.65.0.0`, at
+the path in the table, e.g.
+`https://github.com/IntersectMBO/plutus/blob/1.65.0.0/plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs`,
+or `gh api 'repos/IntersectMBO/plutus/contents/<path>?ref=1.65.0.0'`. Files
+marked † were read only that way; the others were also read from local copies
+named `<Module>_1.65.hs`.
 
 Short names:
 
@@ -44,7 +45,7 @@ Steps 7–8 follow it. Then `check_program` (step 9) walks the decoded term.
 |---|---|---|---|---|
 | 1 | The file is hex: digits in either case, with spaces, tabs, CR and LF anywhere. A BOM, any other byte, an odd digit count and no digits are refused. Not a node rule. Layout must not change the bytes scored. | n/a | `bom`, `hex`, `empty` | `hex_layout_does_not_matter_but_foreign_bytes_do` |
 | 2 | Bare flat. A first byte of 0x40–0x5f is a CBOR bytestring header: the file must hold the flat itself (`uplc-judge import` unwraps it). | n/a | `cbor-wrapped` | `hex_layout_does_not_matter_but_foreign_bytes_do` |
-| 3 | At most 16,384 bytes of flat (`max_script_bytes`, the challenge's cap, #121/#122). Checked before decoding. | n/a | `too-large` | `the_size_cap_comes_before_decoding_and_trailing_bytes_are_refused` |
+| 3 | At most 16,384 bytes of flat (`max_script_bytes`, the challenge's cap). Checked before decoding. | n/a | `too-large` | `the_size_cap_comes_before_decoding_and_trailing_bytes_are_refused` |
 | 4 | Builtin tags are 7 bits. The node decodes tags 0–100 and fails on any other. For PlutusV3, every builtin from batch 1 to batch 6 is available at PV11 (`vanRossemPV`). The judge also refuses 89–91 (`lengthOfArray`, `listToArray`, `indexArray`): mainnet has them, but the crate cannot decode or run them. So it allows 0–88 and 92–100. The crate's `DefaultFunction` numbering equals the node's. | `Builtins`:2503-2507 (width), :2513-2616 (encode), :2618-2721 (decode); `Versions`:288-303 (batch6), :311-330 (`builtinsIntroducedIn`, V3 at :325-330), :333; `SerialisedScript`:216-225 (`checkBuiltin`) | `builtin` | `builtins_outside_the_pv11_allowlist_are_refused`, `the_crates_builtin_numbering_is_the_nodes` |
 | 5 | Every natural in the term (the version, de Bruijn indices, `constr` tags) fits 64 bits. The node reads unbounded naturals (the version) or refuses. The crate's 64-bit word drops high bits silently, so `2^64 + 1` would read as version 1. A natural also has at most ten 7-bit groups, even when the extra groups are zero: the crate would shift an eleventh group by 70 bits, which panics in a debug build. That part is **stricter than the node, pending the differential**: the node's flat decoder was not read for over-long zero groups. | `UPLC Flat`:246-249 (version, then term) | `decode` | `a_version_word_that_only_wraps_to_1_is_refused`, `an_eleventh_group_in_a_natural_is_refused_before_the_crate_sees_it` |
 | 6 | A constant's type header has at most 32 tags from PV11. The node's check is `defaultUniSize uni <= 32`. `defaultUniSize` counts one per type constructor plus one per application. That is exactly the number of flat type tags: `list integer` is `[7,5,0]`, size 3, and `k` nested lists of integer have `2k + 1` tags. So 15 nested lists (31 tags) pass and 16 (33) are refused. | `Versions`:369-373 (`maxBoundsByPV`: header 32, constr 1024 for `pv >= vanRossemPV`); `Universe`:151-154 (`defaultUniSize`); `SerialisedScript`:207-214 (`checkConstant`), :202-205 | `type-header` | `constr_fields_and_type_headers`, `leftover_type_tags_are_refused` |
@@ -177,10 +178,14 @@ reaches one of the inputs above.
 2^262143 (for example by repeated `multiplyInteger`) and pass it to
 `addInteger`. On mainnet that fails ("Integer out of bounds"). The judge runs
 it and scores it. The judge checks constants and arguments only (rules 16, 17
-and `check_data`). Ruling 17 accepts this. The Haskell differential
-(`differential/`, Linux CI only, Task 6) evaluates with the node's own
-evaluator, so it catches a run-time violation. Plan 2b's accept workflow runs
-it before a submission is promoted, so such a program cannot become the
+and `check_data`), and accepts this gap. The Haskell differential
+(`differential/`, Linux x86_64 in GitHub Actions only) evaluates with the
+node's own evaluator, so it would catch a run-time violation in what it runs.
+It runs on the kit's fixed programs and probes in the builder's CI
+(`Ryun1/auto-research-challenge-builder`) and, in a challenge, only if that
+challenge's own workflows run it; it never sees a submission unless the
+challenge runs it on candidates. Nothing in this kit does: unless a
+challenge's workflows run it before promotion, such a program can become the
 record.
 
 ## Not checked, and why
@@ -188,7 +193,10 @@ record.
 - `case` on `Data` (PLC 1.2.0) is not available at PV11. It is a run-time
   question for the crate's PV11 caser, not a decode rule.
 - Program version 1.1.0 for V1/V2: not relevant, the judge is V3 only.
-- Non-canonical flat (bytestring chunks shorter than 255, extra zero groups in
-  a number): the node accepts them, and so does the judge.
+- Non-canonical flat: bytestring chunks shorter than 255 bytes, and extra zero
+  groups in an integer constant, are accepted by the node and by the judge.
+  Extra zero groups in a natural (the version, a de Bruijn index, a `constr`
+  tag) are accepted up to ten 7-bit groups in all; an eleventh is refused
+  (rule 5).
 - Value constants (tag 13): see rule 9a. The crate refuses them; the wire
   reading only follows their structure.

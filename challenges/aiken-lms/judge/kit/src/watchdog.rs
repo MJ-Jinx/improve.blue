@@ -1,19 +1,42 @@
 //! Wall-clock limits for a judge process, and its one print path.
 //!
-//! The evaluation budget does not bound evaluation time: the `uplc` crate
-//! copies a list at every `mkCons`, so a loop that conses onto a list until
-//! the cap stops it takes about 19 s on an M-series Mac in release, against
-//! about 0.1 s for other loops to the same cap (`harness/tests/time_limits.rs`
-//! measures them). A thread cannot be killed, so when a limit trips the
-//! watchdog prints the process's one JSON object and exits the process.
+//! What bounds a judge process, and how each bound ends it:
+//! - **the budget** (`Costs::eval_cap`, 10× the per-transaction limits)
+//!   bounds the steps a case is charged for: past it the case's outcome is
+//!   `out-of-budget`, never a value;
+//! - **time**: the budget does not bound evaluation time. The `uplc` crate
+//!   copies a list at every `mkCons`, and a constructor value at every
+//!   variable lookup and environment copy, where the node shares them: a
+//!   loop that conses onto a list until the cap stops it takes about 19 s on
+//!   an M-series Mac in release, against about 0.1 s for other loops to the
+//!   same cap (`harness/tests/time_limits.rs` measures them), and programs
+//!   heavy in constructors pay for every copy. This module's watchdog
+//!   enforces a per-case and a per-phase limit; a thread cannot be killed, so
+//!   when a limit trips the watchdog prints the process's one JSON object and
+//!   exits the process;
+//! - **memory**: the budget does not bound memory either (the same copies:
+//!   a program of a few hundred bytes that doubles a constructor asks for
+//!   tens of gigabytes). [`crate::memory`] caps the live heap at 4 GiB and
+//!   ends the process with its prepared candidate-failure line, code
+//!   `memory-limit`;
+//! - **death**: what neither catches (a stack overflow while the crate
+//!   discharges a deep result aborts the process with SIGABRT; the kernel can
+//!   still kill it) ends the process with no JSON. `verifier/run` and
+//!   `bench/run` run the judge and wait: a judge killed by a signal becomes
+//!   the candidate-failure object with code `judge-died`. `uplc-judge` has no
+//!   such wrapper: there a stack overflow prints Rust's own message.
 //!
 //! Exactly one JSON object reaches stdout: every output goes through
-//! [`emit_and_exit`], which holds a lock while it prints and exits. Whoever
-//! takes the lock first prints and ends the process; anyone else blocks on
-//! the lock until the process is gone.
+//! [`emit_and_exit`] or the memory cap's line, and both first take one
+//! guard, [`claim_verdict`]. Whoever takes it first prints and ends the
+//! process; [`emit_and_exit`] coming second waits until the process is gone,
+//! and so does the memory cap coming second on any thread but the printer's
+//! (on the printer's own thread it lets the allocation through: the printer
+//! is about to exit).
 
 use serde_json::Value;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,13 +168,49 @@ pub struct Trip {
     pub case: Option<usize>,
 }
 
-static PRINT: Mutex<()> = Mutex::new(());
+/// Set once, by whoever writes the process's one JSON object.
+static VERDICT: AtomicBool = AtomicBool::new(false);
+/// The `pthread_self()` of the thread that took [`VERDICT`] (0 before).
+static CLAIMANT: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" {
+    // `pthread_t` is an unsigned long on Linux and a pointer on macOS: one
+    // machine word either way.
+    fn pthread_self() -> usize;
+}
+
+/// Takes the guard "the verdict line is being written": true for the first
+/// caller in the process, false for every later one. Allocates nothing and
+/// takes no lock (the memory cap calls it from inside the allocator).
+pub fn claim_verdict() -> bool {
+    let won = VERDICT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok();
+    if won {
+        // SAFETY: `pthread_self` has no preconditions and cannot fail.
+        CLAIMANT.store(unsafe { pthread_self() }, Ordering::SeqCst);
+    }
+    won
+}
+
+/// Whether the calling thread is the one that took the guard. Allocates
+/// nothing and takes no lock. The claimant stores its id right after taking
+/// the guard, before it can allocate again, so it always sees itself here.
+pub fn verdict_claimed_by_this_thread() -> bool {
+    // SAFETY: as in `claim_verdict`.
+    VERDICT.load(Ordering::SeqCst) && CLAIMANT.load(Ordering::SeqCst) == unsafe { pthread_self() }
+}
 
 /// Prints `v` on one line of stdout and exits the process with `code`.
-/// The process's one print path: the first caller prints and exits; any
-/// other caller blocks here until the process has exited.
+/// The process's one print path with the memory cap's line: the first to
+/// [`claim_verdict`] prints and exits; any other caller waits here until the
+/// process has exited.
 pub fn emit_and_exit(code: u8, v: &Value) -> ! {
-    let _only = PRINT.lock().unwrap_or_else(|e| e.into_inner());
+    if !claim_verdict() {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     let mut out = std::io::stdout().lock();
     // Nothing more can be done if stdout is gone; the exit code still says it.
     let _ = writeln!(out, "{v}");

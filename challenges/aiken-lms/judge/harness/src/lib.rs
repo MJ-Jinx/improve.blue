@@ -7,10 +7,17 @@
 //!   whose outcome is not the expected one.
 //! - `bench` evaluates the reference and then the candidate on the workload,
 //!   both of which must be right on every case, and scores the candidate by
-//!   the mainnet fee of one run (Ruling K3): the execution fee plus the
+//!   the mainnet fee of one run: the execution fee plus the
 //!   reference-script fee (15 lovelace per byte of the program wrapped as a
 //!   CBOR bytestring). `fee_ratio` = Σ fee(reference) / Σ fee(candidate) over
 //!   the workload, from exact integer sums in 1e-7 lovelace.
+//! - `bench` then reports, never ranks, `fidelity_wrapper_fee`: the mean fee
+//!   of the candidate run inside the challenge's wrapper (a spending
+//!   validator) on mock ScriptContexts ([`wrapper_metric`]). A wrapper that
+//!   is missing, refused or fails gives `null` and `fidelity_wrapper_error`;
+//!   its fee never changes the score. (The judge's memory cap, or its death,
+//!   during the wrapper's run still rejects the candidate: see
+//!   `uplc_kit::memory` and `bench/run`.)
 //!
 //! Text in the printed JSON never quotes the submission: refusal details are
 //! `uplc_kit`'s fixed, published text; an outcome is described by its value
@@ -21,21 +28,26 @@ pub mod lms;
 
 use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Instant;
 use uplc_kit::costs::{Costs, ExUnits};
-use uplc_kit::eval::{evaluate_cases_watched, Evaluation, Outcome, EVALUATION_ERROR_CODES};
-use uplc_kit::program::{check_data, read_program, Checked, Fault, Refusal};
+use uplc_kit::eval::{
+    evaluate_cases_watched, Evaluation, Outcome, EVALUATION_ERROR_CODES, EVALUATOR_PANIC,
+};
+pub use uplc_kit::program::MAX_PROGRAM_FILE;
+use uplc_kit::program::{
+    check_data, file_too_large, read_program, Checked, Fault, Refusal, JUDGE_FAULT,
+};
 use uplc_kit::watchdog::{self, Limits, Progress};
 
 /// The candidate's program, relative to the challenge directory.
 pub const CANDIDATE: &str = "candidate/program.flat.hex";
 /// The reference program, relative to the challenge directory.
 pub const REFERENCE: &str = "reference/program.flat.hex";
-/// A program file larger than this cannot hold 16,384 bytes of flat in any
-/// sane layout; it is refused without being read in full.
-pub const MAX_PROGRAM_FILE: u64 = 1 << 20;
+/// The code of a candidate whose largest workload case does not fit in one
+/// mainnet transaction when the reference's does: `bench` refuses it.
+pub const EXCEEDS_TX_LIMITS: &str = "exceeds-tx-limits";
 /// The longest integer an outcome description quotes; a longer one is
 /// described by its number of digits.
 const SHOWN_DIGITS: usize = 100;
@@ -124,7 +136,7 @@ pub fn describe(o: &Outcome) -> String {
             ..
         } => "budget exceeded".into(),
         Outcome::Error {
-            code: "evaluator-panic",
+            code: EVALUATOR_PANIC,
             ..
         } => "an evaluator panic".into(),
         Outcome::Error { code, message, .. } if EVALUATION_ERROR_CODES.contains(code) => {
@@ -252,7 +264,7 @@ pub fn verify_watched(
     let infra = |detail: String| json!({"ok": false, "infra": true, "detail": detail});
     let program = match read_program(candidate_hex, costs) {
         Ok(p) => p,
-        Err(r) if r.code == "judge-fault" => return infra(r.detail),
+        Err(r) if r.code == JUDGE_FAULT => return infra(r.detail),
         Err(r) => return json!({"ok": false, "detail": refused(&r)}),
     };
     if cases.is_empty() {
@@ -385,7 +397,9 @@ fn ratio(a: u128, b: u128) -> f64 {
 /// reference-script fee of the program; exec_fee_ratio is the same with
 /// execution fees only. Both come from exact integer sums in 1e-7 lovelace.
 /// Err if either program is refused, or any workload case returns a wrong
-/// result or exceeds the cap ("workload[i]: …").
+/// result or exceeds the cap ("workload[i]: …"), or the candidate does not
+/// fit in one mainnet transaction (`fits_tx` false) when the reference does
+/// ("exceeds-tx-limits: …", [`EXCEEDS_TX_LIMITS`]).
 pub fn bench(
     candidate_hex: &[u8],
     reference_hex: &[u8],
@@ -423,7 +437,7 @@ pub fn bench_watched(
 ) -> Result<Value, Failure> {
     let candidate = match read_program(candidate_hex, costs) {
         Ok(p) => p,
-        Err(r) if r.code == "judge-fault" => return Err(Failure::Infra(r.detail)),
+        Err(r) if r.code == JUDGE_FAULT => return Err(Failure::Infra(r.detail)),
         Err(r) => return Err(Failure::Candidate(refused(&r))),
     };
     let reference = read_program(reference_hex, costs)
@@ -466,6 +480,22 @@ pub fn bench_watched(
 
     let r = Totals::of(&reference, &reference_runs, costs).map_err(Failure::Infra)?;
     let c = Totals::of(&candidate, &candidate_runs, costs).map_err(Failure::Infra)?;
+    // A script no transaction can run is not a record: the node refuses it.
+    // Only where the reference shows the workload fits; otherwise `fits_tx`
+    // is reported, as before.
+    let fits = |t: &Totals| {
+        costs.fits_tx(ExUnits {
+            cpu: t.cpu_max,
+            mem: t.mem_max,
+        })
+    };
+    if fits(&r) && !fits(&c) {
+        return Err(Failure::Candidate(format!(
+            "{EXCEEDS_TX_LIMITS}: the candidate's largest workload case (cpu {}, mem {}) does \
+             not fit in one mainnet transaction (cpu {}, mem {}); the reference's does",
+            c.cpu_max, c.mem_max, costs.max_tx.cpu, costs.max_tx.mem
+        )));
+    }
     let lovelace = Costs::e7_to_lovelace;
     Ok(json!({
         "metrics": {
@@ -491,6 +521,261 @@ pub fn bench_watched(
     }))
 }
 
+/// `bench`'s whole run after its files are read: [`bench_watched`]; then
+/// `scored(&score)` (the binary keeps the score for its watchdog), and only
+/// then the wrapper's phase, [`wrapper_phase`] at case `2n` with
+/// `make_cases`, whose keys join the score's `metrics`. Nothing of the
+/// wrapper's phase can change the score: `make_cases` runs after `scored`.
+#[allow(clippy::too_many_arguments)]
+pub fn bench_then_wrapper(
+    candidate_hex: &[u8],
+    reference_hex: &[u8],
+    workload: &[Case],
+    costs: &Costs,
+    progress: Option<Arc<Progress>>,
+    scored: impl FnOnce(&Value),
+    wrapper_file: &str,
+    make_cases: impl FnOnce() -> Vec<WrapperCase>,
+) -> Result<Value, Failure> {
+    let mut v = bench_watched(
+        candidate_hex,
+        reference_hex,
+        workload,
+        costs,
+        progress.clone(),
+    )?;
+    scored(&v);
+    let base = 2 * workload.len();
+    let m = wrapper_phase(
+        candidate_hex,
+        wrapper_file,
+        make_cases,
+        costs,
+        progress.map(|p| (p, base)),
+    );
+    with_wrapper(&mut v, m);
+    Ok(v)
+}
+
+/// Adds the wrapper's keys to a score's `metrics`.
+pub fn with_wrapper(v: &mut Value, wrapper: Map<String, Value>) {
+    if let Some(metrics) = v.get_mut("metrics").and_then(Value::as_object_mut) {
+        metrics.extend(wrapper);
+    }
+}
+
+/// What `bench` prints when its watchdog trips: the exit code and object.
+/// `n` is the workload's size and `labels` its case labels; `scored` the
+/// score, once known. Before the score: a candidate's case (`n..2n`) past
+/// its limit is the candidate's failure, anything else infra. After it, the
+/// score with a null wrapper fee and the reason: at a wrapper case (`2n..`),
+/// before the first wrapper case (the cases being built, or the wrapper
+/// being read), or at the end of the candidate's run.
+pub fn bench_trip(
+    trip: watchdog::Trip,
+    n: usize,
+    labels: &[String],
+    scored: Option<Value>,
+) -> (u8, Value) {
+    let infra = |e: String| (2, json!({"error": e, "infra": true}));
+    if let Some(mut v) = scored {
+        let at = match trip.case {
+            Some(i) if i >= 2 * n => format!("at wrapper case {}", i - 2 * n),
+            None => "before the first wrapper case".into(),
+            Some(_) => "at the end of the candidate's run".into(),
+        };
+        with_wrapper(
+            &mut v,
+            wrapper_unavailable(format!("time limit exceeded {at}")),
+        );
+        return (0, v);
+    }
+    match trip.case {
+        Some(i) if i >= n => match labels.get(i - n) {
+            Some(l) => (1, json!({"error": format!("time limit exceeded at {l}")})),
+            None => infra("time limit exceeded".into()),
+        },
+        Some(i) => infra(format!(
+            "the reference: time limit exceeded at {}",
+            labels.get(i).map_or("its workload", String::as_str)
+        )),
+        None => infra("time limit exceeded before the first case".into()),
+    }
+}
+
+/// One mock ScriptContext the wrapper is applied to: `bench` evaluates
+/// `[[wrapper candidate] context]`. The judge's own data
+/// (`iface::wrapper_cases`), never the submission's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrapperCase {
+    pub context: PlutusData,
+}
+
+/// The wall-clock limits of `bench`'s third phase, the wrapper's runs, which
+/// begins when the candidate's ends: `iface::TIME_LIMITS` for the number of
+/// wrapper cases. A trip there gives `fidelity_wrapper_fee: null`, never a
+/// failed score.
+pub fn wrapper_phase_limits(cases: &[WrapperCase]) -> Limits {
+    iface::TIME_LIMITS.for_cases(cases.len())
+}
+
+/// The wrapper metrics when there is no fee to report: both fees `null`
+/// and `fidelity_wrapper_error` saying why.
+pub fn wrapper_unavailable(error: impl Into<String>) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("fidelity_wrapper_fee".into(), Value::Null);
+    m.insert("fidelity_wrapper_exec_fee".into(), Value::Null);
+    m.insert("fidelity_wrapper_error".into(), error.into().into());
+    m
+}
+
+/// `bench`'s third phase: starts the phase on `progress` at case `base`,
+/// builds the wrapper cases with `make_cases` (the challenge's
+/// `iface::wrapper_cases`; a panic there is reported, never fails the
+/// score), sets the phase's limits to [`wrapper_phase_limits`] counted from
+/// the phase's start (while the cases are built, the limits of a run of no
+/// cases: a `make_cases` that never returns trips there, before the first
+/// wrapper case), reads the wrapper at `wrapper_file` (relative to the
+/// working directory) and runs [`wrapper_metric_watched`]. Always the
+/// wrapper's keys, never an error.
+pub fn wrapper_phase(
+    candidate_hex: &[u8],
+    wrapper_file: &str,
+    make_cases: impl FnOnce() -> Vec<WrapperCase>,
+    costs: &Costs,
+    progress: Option<(Arc<Progress>, usize)>,
+) -> Map<String, Value> {
+    let started = Instant::now();
+    if let Some((p, base)) = &progress {
+        let limits = watchdog::limits_for_this_build(iface::TIME_LIMITS.for_cases(0));
+        p.new_phase(*base, limits, started);
+    }
+    let cases = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make_cases)) {
+        Ok(c) => c,
+        Err(_) => return wrapper_unavailable("the challenge's wrapper_cases panicked"),
+    };
+    let progress = progress.map(|(p, base)| {
+        let limits = watchdog::limits_for_this_build(wrapper_phase_limits(&cases));
+        p.new_phase(base, limits, started);
+        p
+    });
+    match read_program_file(wrapper_file, costs) {
+        Ok(w) => wrapper_metric_watched(candidate_hex, &w, &cases, costs, progress),
+        // The OS error text is not published; the path is the judge's own.
+        Err(FileError::Unreadable(_)) => wrapper_unavailable(format!("cannot read {wrapper_file}")),
+        Err(FileError::TooLarge(r)) => wrapper_unavailable(format!(
+            "the wrapper: program refused ({}): {}",
+            r.code, r.detail
+        )),
+    }
+}
+
+/// What the candidate costs inside the wrapper, reported and never ranked:
+/// `[[wrapper candidate] context]` for every case, under the evaluation cap.
+///
+/// `{"fidelity_wrapper_fee": f64, "fidelity_wrapper_exec_fee": f64}`: the
+/// mean fee of one wrapped run in lovelace, and its execution part alone.
+/// The fee is the execution fee plus the reference-script fee of the
+/// candidate's bytes and the wrapper's, each wrapped once as a CBOR
+/// bytestring, as `uplc-judge eval --wrapper` charges: the same mean,
+/// `Costs::mean_lovelace`, so the two print the same digits.
+///
+/// Every wrapped run must return unit, as a Plutus V3 validator must. If
+/// one does not, or the candidate or the wrapper is refused, or there are no
+/// cases: both fees `null` and `"fidelity_wrapper_error": "case <i>: …"` (or
+/// the reason). The text quotes nothing from the program (see [`describe`]).
+pub fn wrapper_metric(
+    candidate_hex: &[u8],
+    wrapper_hex: &[u8],
+    cases: &[WrapperCase],
+    costs: &Costs,
+) -> Map<String, Value> {
+    wrapper_metric_watched(candidate_hex, wrapper_hex, cases, costs, None)
+}
+
+/// [`wrapper_metric`], reporting each case to `progress` for a watchdog.
+pub fn wrapper_metric_watched(
+    candidate_hex: &[u8],
+    wrapper_hex: &[u8],
+    cases: &[WrapperCase],
+    costs: &Costs,
+    progress: Option<Arc<Progress>>,
+) -> Map<String, Value> {
+    let candidate = match read_program(candidate_hex, costs) {
+        Ok(p) => p,
+        Err(r) => return wrapper_unavailable(format!("the candidate: {}", refused(&r))),
+    };
+    let wrapper = match read_program(wrapper_hex, costs) {
+        Ok(p) => p,
+        Err(r) => return wrapper_unavailable(format!("the wrapper: {}", refused(&r))),
+    };
+    if cases.is_empty() {
+        return wrapper_unavailable("the challenge has no wrapper cases");
+    }
+    // Both scripts priced together: the tier applies to their total size.
+    let ref_fee = costs.ref_scripts_fee_e7(&[candidate.flat.len(), wrapper.flat.len()]);
+    if ref_fee == u128::MAX {
+        return wrapper_unavailable(
+            "the candidate and the wrapper together are past the reference-script fee's first tier",
+        );
+    };
+    for (i, c) in cases.iter().enumerate() {
+        if let Err(r) = check_data(&c.context) {
+            return wrapper_unavailable(format!(
+                "case {i}: the context refused ({}): {}",
+                r.code, r.detail
+            ));
+        }
+    }
+    let args: Vec<Vec<PlutusData>> = cases.iter().map(|c| vec![c.context.clone()]).collect();
+    let runs = match evaluate_cases_watched(
+        &candidate,
+        Some(&wrapper),
+        &args,
+        costs,
+        costs.eval_cap(),
+        progress,
+        |_, e| e.outcome == Outcome::Unit,
+    ) {
+        Ok(r) => r,
+        Err(f) => return wrapper_unavailable(fault_detail("evaluating the wrapper cases", &f)),
+    };
+    if let Some((i, e)) = runs
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.outcome != Outcome::Unit)
+    {
+        return wrapper_unavailable(format!(
+            "case {i}: expected unit, got {}",
+            describe(&e.outcome)
+        ));
+    }
+    if runs.len() != cases.len() {
+        return wrapper_unavailable("the judge evaluated fewer wrapper cases than it was given");
+    }
+    let n = runs.len() as u128;
+    let total = runs
+        .iter()
+        .try_fold(0u128, |sum, e| sum.checked_add(costs.fee_e7(e.used)))
+        .and_then(|exec| {
+            let refs = ref_fee.checked_mul(n)?;
+            Some((exec, exec.checked_add(refs)?))
+        });
+    let Some((exec, total)) = total else {
+        return wrapper_unavailable("the wrapped runs' fees overflowed");
+    };
+    let mut m = Map::new();
+    m.insert(
+        "fidelity_wrapper_fee".into(),
+        Costs::mean_lovelace(total, n).into(),
+    );
+    m.insert(
+        "fidelity_wrapper_exec_fee".into(),
+        Costs::mean_lovelace(exec, n).into(),
+    );
+    m
+}
+
 /// CB_SEED as u64; Err when absent or not a number.
 pub fn seed_from_env() -> Result<u64, String> {
     match std::env::var("CB_SEED") {
@@ -514,8 +799,10 @@ pub enum FileError {
     TooLarge(Refusal),
 }
 
-/// Reads a program file, at most `MAX_PROGRAM_FILE` bytes of it.
-pub fn read_program_file(path: &str) -> Result<Vec<u8>, FileError> {
+/// Reads a program file, at most `MAX_PROGRAM_FILE` bytes of it; a larger
+/// file is refused with the same text as `uplc-judge`'s, for the program
+/// cap of `costs`.
+pub fn read_program_file(path: &str, costs: &Costs) -> Result<Vec<u8>, FileError> {
     use std::io::Read;
     let file = std::fs::File::open(path)
         .map_err(|e| FileError::Unreadable(format!("cannot read {path}: {e}")))?;
@@ -524,12 +811,7 @@ pub fn read_program_file(path: &str) -> Result<Vec<u8>, FileError> {
         .read_to_end(&mut bytes)
         .map_err(|e| FileError::Unreadable(format!("cannot read {path}: {e}")))?;
     if bytes.len() as u64 > MAX_PROGRAM_FILE {
-        return Err(FileError::TooLarge(Refusal {
-            code: "too-large",
-            detail: format!(
-                "the file is over {MAX_PROGRAM_FILE} bytes; a program is at most 16384 bytes of flat"
-            ),
-        }));
+        return Err(FileError::TooLarge(file_too_large(costs.max_script_bytes)));
     }
     Ok(bytes)
 }

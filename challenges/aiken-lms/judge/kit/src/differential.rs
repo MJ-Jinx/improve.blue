@@ -32,7 +32,7 @@
 //! |---|---|---|---|
 //! | succeeded | agree if cpu, mem and result are equal; not compared if our result is not exact | disagree | disagree |
 //! | error (not budget) | disagree | agree if cpu and mem are equal | disagree |
-//! | out of budget | agree if Haskell's cpu or mem is above the cap | agree | disagree |
+//! | out of budget | agree if Haskell evaluated and its cpu or mem is above the cap | agree | disagree |
 //!
 //! Results compare exactly by value: integers, bools, unit, bytestrings,
 //! Data, and digests of results over 4,096 bytes. Any other result (strings,
@@ -149,6 +149,21 @@ pub fn platform_supported() -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64"))
 }
 
+/// The platform `uplc-judge differential` acts on: [`platform_supported`],
+/// unless `UPLC_KIT_TEST_PLATFORM` (tests only) names one. `other` takes the
+/// "not run" path (exit 3) anywhere; `linux-x86_64` takes the Linux path
+/// anywhere, where the executable must still be the pinned one, which runs
+/// only on x86_64 Linux. Neither can make a run succeed that would not: "not
+/// run" is never success, and off Linux the Linux path ends in a refusal or
+/// a failed run. Any other value is ignored.
+pub fn platform_supported_for_this_run() -> bool {
+    match std::env::var("UPLC_KIT_TEST_PLATFORM").as_deref() {
+        Ok("other") => false,
+        Ok("linux-x86_64") => true,
+        _ => platform_supported(),
+    }
+}
+
 /// What the CLI prints, with exit 3, where the executable cannot run.
 pub fn not_run_report() -> Value {
     json!({
@@ -247,8 +262,9 @@ pub const NOT_COMPARABLE: &str = "result is too long or not plain ASCII to compa
 ///   our rendering is complete and lossless (else `NotCompared`), token by
 ///   token;
 /// - both fail: Haskell must have evaluated (printed both budget lines);
-///   when ours failed with an error other than running out of budget, the
-///   budgets must also be equal;
+///   when ours failed with an error other than running out of budget or
+///   `node-rejects` (ours then carries the unguarded run's cost,
+///   the node stops at the rejected call), the budgets must also be equal;
 /// - ours ran out of budget: Haskell evaluated and either failed or
 ///   succeeded above the cap;
 /// - one succeeds, the other fails: disagree.
@@ -295,6 +311,12 @@ pub fn verdict(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Verdict 
             false,
         ) => Verdict::Agree,
         (Outcome::Error { .. }, false) if same_budget => Verdict::Agree,
+        // node-rejects: ours carries the whole unguarded run's cost, while the
+        // node stops at the call it rejects. Both fail: agreement, cost not
+        // compared.
+        (Outcome::Error { code, .. }, false) if *code == crate::eval::NODE_REJECTS => {
+            Verdict::Agree
+        }
         (Outcome::Error { .. }, false) => {
             disagree(&format!("both failed, {}", budget_diff().join(", ")))
         }
@@ -307,7 +329,9 @@ pub fn verdict(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Verdict 
         ) => {
             let above =
                 theirs.cpu.is_some_and(|c| c > cap.cpu) || theirs.mem.is_some_and(|m| m > cap.mem);
-            if above {
+            if !evaluated {
+                disagree("ours ran out of budget, Haskell succeeded without both budget lines")
+            } else if above {
                 Verdict::Agree
             } else {
                 disagree("ours ran out of budget, Haskell succeeded within the cap")
@@ -1267,6 +1291,43 @@ mod tests {
             .contains("without evaluating"));
         // Over budget on our side but within the cap on theirs is a disagreement.
         assert!(compare(&over, &theirs(true, cap.cpu, 5, "(con integer 1)"), cap).is_err());
+        // Over budget on ours, a success on theirs above the cap: Haskell
+        // must have evaluated (both budget lines), as everywhere else.
+        for missing in ["cpu", "mem"] {
+            let mut half = theirs(true, cap.cpu + 1, cap.mem + 1, "(con integer 1)");
+            match missing {
+                "cpu" => half.cpu = None,
+                _ => half.mem = None,
+            }
+            assert!(
+                compare(&over, &half, cap).is_err(),
+                "{missing} missing: {half:?}"
+            );
+        }
+        // node-rejects: ours has the unguarded run's cost, the
+        // node stops at the rejected call. Against a Haskell failure that
+        // evaluated: agreement, whatever the budgets; never against a value,
+        // nor against a failure without budget lines.
+        let rejected = Evaluation {
+            outcome: Outcome::Error {
+                code: crate::eval::NODE_REJECTS,
+                message: "node-rejects".into(),
+                budget_exceeded: false,
+            },
+            used: ExUnits {
+                cpu: 132_568,
+                mem: 804,
+            },
+        };
+        assert!(compare(&rejected, &theirs(false, 100, 100, ""), cap).is_ok());
+        assert!(compare(&rejected, &theirs(false, 132_568, 804, ""), cap).is_ok());
+        assert!(compare(
+            &rejected,
+            &theirs(true, 132_568, 804, "(con bytestring #)"),
+            cap
+        )
+        .is_err());
+        assert!(compare(&rejected, &not_evaluated, cap).is_err());
         // Missing budgets never agree.
         let mut none = theirs(true, 548_004, 2_068, "(con integer 5)");
         none.cpu = None;
@@ -1435,6 +1496,22 @@ mod tests {
         assert!(raw.chars().all(|c| (' '..='~').contains(&c) || c == '\n'));
     }
 
+    /// Every test here that runs a fake executable holds this lock for its whole run. On Linux,
+    /// `execve` of a file that some process still has open for writing fails
+    /// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+    /// and then runs them; if another test thread forks (any `Command::spawn`)
+    /// while the file is open for writing, the child holds a copy of that
+    /// descriptor until its own exec, and an exec of the stand-in in that window
+    /// fails. Writing to a temp name and renaming does not help: the inherited
+    /// descriptor is on the same inode. Holding one lock from before the first
+    /// write until every spawned process has exited means no fork in this
+    /// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+    /// showed only on Linux CI.)
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A `#!/bin/sh` executable with `body`, in its own directory; (path, sha256).
     fn fake_uplc(body: &str) -> (PathBuf, String) {
         let dir = TempDir::new().unwrap();
@@ -1459,6 +1536,7 @@ mod tests {
 
     #[test]
     fn the_executable_must_match_the_pin_and_its_output_is_compared() {
+        let _serial = serial();
         let (exe, sha) = fake_uplc(
             "echo '(con integer 5)'; echo 'CPU budget: 548004' >&2; echo 'Memory budget: 2068' >&2",
         );
@@ -1494,6 +1572,7 @@ mod tests {
 
     #[test]
     fn the_executable_runs_bare_on_the_applied_program() {
+        let _serial = serial();
         // It gets exactly these arguments, an empty environment but LC_ALL,
         // a private directory holding only its copy and the case file; and
         // the file is the applied program: evaluated with no arguments it
@@ -1528,6 +1607,7 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
 
     #[test]
     fn hangs_crashes_and_floods_are_infra_failures_not_verdicts() {
+        let _serial = serial();
         let (p, c, cases) = base_cases();
         let run_fake = |body: &str, timeout| {
             let (exe, sha) = fake_uplc(body);
@@ -1545,7 +1625,7 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
         let mut two = cases.clone();
         two.push(("b".to_string(), cases[0].1.clone()));
         let (p2, c2, cases2) = (p.clone(), c.clone(), two);
-        std::thread::spawn(move || {
+        let running = std::thread::spawn(move || {
             let pin = Pin {
                 sha256: sha,
                 ..pinned()
@@ -1560,10 +1640,18 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
                 Duration::from_millis(500),
             ));
         });
-        let r = rx
-            .recv_timeout(Duration::from_secs(20))
-            .expect("a hung run is killed at its timeout")
-            .unwrap();
+        let r = match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(r) => r.unwrap(),
+            // The run's thread may still spawn its stand-in: a panic here
+            // would release the serial lock while it can, so another test
+            // could write an executable as it forks. End the binary instead.
+            Err(_) => {
+                eprintln!("a hung run was not killed at its timeout");
+                std::process::abort();
+            }
+        };
+        // Its last act was sending: once joined, nothing of it can exec.
+        running.join().unwrap();
         assert_eq!(r["cases"][0]["agree"], Value::Null, "{r}");
         assert!(r["detail"].as_str().unwrap().contains("timeout"), "{r}");
         assert_eq!(r["cases"][1]["agree"], Value::Null, "{r}");
@@ -1602,13 +1690,16 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
     }
 
     #[test]
-    fn the_probes_cost_what_the_spike_recorded() {
-        // results.tsv, rows "1.1.24 with_protocol(11)", except p05 and p11,
+    fn the_probes_cost_what_uplc_1_1_24_measured_at_protocol_11() {
+        // The budgets a separate evaluator on uplc 1.1.24 measured before the
+        // kit was written (its results.tsv, rows "1.1.24 with_protocol(11)"),
+        // so the differential's own runs are checked against an independent
+        // count, except p05 and p11,
         // which Fix round 1 changed so their results compare in full (string
         // and list results render with a `?` and are never compared): p05
         // appends two 40-character strings and encodes the result to a
         // bytestring; p11 takes headList of the dropList result, an integer.
-        // Their budgets were measured with this judge, not by the spike.
+        // Their budgets were measured with this judge, not by that evaluator.
         let expected = [
             ("p01_divideInteger_small_by_big", 604_529, 601),
             ("p03_quotientInteger_small_by_big", 165_948, 601),
@@ -1644,32 +1735,47 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
 
     #[test]
     fn the_toy_files_are_the_plan_table() {
+        // A maker replaces programs/ and toy-cases.json (README item 7): each
+        // is checked only while it is still the toy's (the toy's six program
+        // names; case ids a to e), so the kit's tests stay green after.
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../differential");
-        for (name, hex) in [
+        let toy = [
             ("base", "01010022337006eb4008cdc01bad00148001"),
             ("fast", "01010022337006eb4008dd680081"),
             ("off-by-one", "01010022337006eb4008cdc01bad00148009"),
             ("partial", "01010022375a0041"),
             ("constant", "01010022480001"),
             ("lut", "01010022337006eb4008cdc29bad0014820225e9"),
-        ] {
-            let text = std::fs::read_to_string(format!("{dir}/programs/{name}.flat.hex")).unwrap();
-            assert_eq!(text, format!("{hex}\n"));
+        ];
+        let mut names: Vec<String> = std::fs::read_dir(format!("{dir}/programs"))
+            .map(|d| {
+                d.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        let mut toy_names: Vec<String> = toy.iter().map(|t| format!("{}.flat.hex", t.0)).collect();
+        toy_names.sort();
+        if names == toy_names {
+            for (name, hex) in toy {
+                let text =
+                    std::fs::read_to_string(format!("{dir}/programs/{name}.flat.hex")).unwrap();
+                assert_eq!(text, format!("{hex}\n"));
+            }
         }
-        let cases: Value = serde_json::from_str(
-            &std::fs::read_to_string(format!("{dir}/toy-cases.json")).unwrap(),
-        )
-        .unwrap();
+        let Ok(text) = std::fs::read_to_string(format!("{dir}/toy-cases.json")) else {
+            return;
+        };
+        let cases: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let ids: Vec<&str> = cases["cases"]
             .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["a", "b", "c", "d", "e"]);
-        assert_eq!(
-            cases["cases"][4]["args"],
-            json!([{"bytes": "00"}, {"int": "1"}])
-        );
+            .map(|a| a.iter().filter_map(|c| c["id"].as_str()).collect())
+            .unwrap_or_default();
+        if ids == ["a", "b", "c", "d", "e"] {
+            assert_eq!(
+                cases["cases"][4]["args"],
+                json!([{"bytes": "00"}, {"int": "1"}])
+            );
+        }
     }
 }

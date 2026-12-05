@@ -4,12 +4,18 @@
 //! `{"ok": false, "error": "…"}`. `eval` runs under the wall-clock limits of
 //! `uplc_kit::watchdog`; past one it prints
 //! `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`
-//! and exits 1.
+//! and exits 1. Every command runs under the memory cap of
+//! `uplc_kit::memory`; past it the process prints
+//! `{"ok": false, "refusal": "memory-limit", "detail": "<text>"}` and exits 1.
+//! A stack overflow (a result too deep for the crate to discharge) aborts
+//! the process with Rust's own message and no JSON: this is a maker's tool,
+//! and `verifier/run` and `bench/run` turn such a death into a failure.
 //!
 //! In `eval`'s summary, `cpu_mean`, `mem_mean`, `fee_mean_lovelace` (the
 //! execution fee), `ref_script_fee_lovelace` (the reference-script fee each
 //! run pays: 15 lovelace per byte of the program, and of the wrapper if one is
-//! given, each wrapped as a CBOR bytestring) and `total_fee_mean_lovelace`
+//! given, each wrapped as a CBOR bytestring; refused past the first tier,
+//! 25,600 bytes in total) and `total_fee_mean_lovelace`
 //! (their sum), and each case's `fee_lovelace` (execution only), are floats
 //! for display. Anything that ranks or
 //! takes a ratio works from the exact integers instead: each case's `cpu` and
@@ -24,17 +30,21 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use uplc_kit::costs::{self, Costs, ExUnits};
 use uplc_kit::eval::{evaluate_cases_watched, outcome_json, Outcome};
-use uplc_kit::program::{parse_hex, read_program, Checked, Refusal};
+use uplc_kit::memory::{self, CappedAlloc, MEMORY_CAP, MEMORY_LIMIT, MEMORY_LIMIT_TEXT};
+use uplc_kit::program::{
+    file_too_large, parse_hex, read_program, Checked, Refusal, JUDGE_FAULT, MAX_PROGRAM_FILE,
+    TOO_LARGE,
+};
 use uplc_kit::{data, watchdog, UPLC_CRATE};
+
+#[global_allocator]
+static HEAP: CappedAlloc = CappedAlloc::new(MEMORY_CAP);
 
 const USAGE: &str = "usage: uplc-judge version | check <hex-file> | \
     eval --program <hex-file> --cases <json-file> [--wrapper <hex-file>] | \
     import <in> --out <file> | \
     differential --program <hex-file> --cases <json-file> --uplc <exe> [--wrapper <hex-file>] [--raw]";
 
-/// A program file larger than this cannot hold 16,384 bytes of flat in any
-/// sane layout; it is refused without being read in full.
-const MAX_PROGRAM_FILE: u64 = 1 << 20;
 /// The largest cases file `eval` reads.
 const MAX_CASES_FILE: u64 = 64 << 20;
 /// The largest file `import` reads.
@@ -57,6 +67,7 @@ type Out = (u8, Value);
 const MAX_PANIC_LINES: usize = 20;
 
 fn main() {
+    memory::prepare(&json!({"ok": false, "refusal": MEMORY_LIMIT, "detail": MEMORY_LIMIT_TEXT}));
     // A panic's message can quote a submission: stderr gets only where it was.
     static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     panic::set_hook(Box::new(|info| {
@@ -177,21 +188,14 @@ fn read_capped(path: &str, max: u64) -> Result<Option<Vec<u8>>, Out> {
 /// Reads and checks a program hex file.
 fn read_checked(path: &str, costs: &Costs, which: Option<&str>) -> Result<Checked, Out> {
     let Some(text) = read_capped(path, MAX_PROGRAM_FILE)? else {
-        let r = Refusal {
-            code: "too-large",
-            detail: format!(
-                "the file is over {MAX_PROGRAM_FILE} bytes; a program is at most {} bytes of flat",
-                costs.max_script_bytes
-            ),
-        };
-        return Err(refused(&r, which));
+        return Err(refused(&file_too_large(costs.max_script_bytes), which));
     };
     read_program(&text, costs).map_err(|r| program_refused(&r, which))
 }
 
 /// A refusal, or exit 2 when the judge itself failed while reading.
 fn program_refused(r: &Refusal, which: Option<&str>) -> Out {
-    if r.code == "judge-fault" {
+    if r.code == JUDGE_FAULT {
         return error(r.detail.clone());
     }
     refused(r, which)
@@ -388,19 +392,23 @@ fn eval(args: &[String]) -> Out {
             "fee_lovelace": c.fee_lovelace(e.used),
         }));
     }
-    // The mean fee, rounded to the nearest 1e-7 lovelace (halves up).
-    let Some(fee_mean_e7) = fee_sum.checked_add(n as u128 / 2).map(|s| s / n as u128) else {
+    // Every run pays the reference-script fee of every script it runs, the
+    // tier applying to their total size, as the ledger prices it.
+    let mut scripts = vec![program.flat.len()];
+    scripts.extend(wrapper.as_ref().map(|w| w.flat.len()));
+    let ref_fee_e7 = c.ref_scripts_fee_e7(&scripts);
+    if ref_fee_e7 == u128::MAX {
+        return error("the scripts together are past the reference-script fee's first tier");
+    }
+    // The means are exact quotients (`Costs::mean_lovelace`), as `bench`'s
+    // wrapper metric prints them.
+    let n_fees = n as u128;
+    let Some(total_sum) = ref_fee_e7
+        .checked_mul(n_fees)
+        .and_then(|r| r.checked_add(fee_sum))
+    else {
         return error("the sums over cases overflowed");
     };
-    // Every run pays the reference-script fee of every script it runs.
-    let ref_fee_e7 = c.ref_script_fee_e7(program.flat.len()).saturating_add(
-        wrapper
-            .as_ref()
-            .map_or(0, |w| c.ref_script_fee_e7(w.flat.len())),
-    );
-    if ref_fee_e7 == u128::MAX {
-        return error("the scripts are past the reference-script fee's first tier");
-    }
     (
         0,
         json!({
@@ -416,9 +424,9 @@ fn eval(args: &[String]) -> Out {
                 "cpu_max": cpu_max,
                 "mem_mean": mean(mem_sum, n),
                 "mem_max": mem_max,
-                "fee_mean_lovelace": fee_mean_e7 as f64 / 1e7,
+                "fee_mean_lovelace": Costs::mean_lovelace(fee_sum, n_fees),
                 "ref_script_fee_lovelace": Costs::e7_to_lovelace(ref_fee_e7),
-                "total_fee_mean_lovelace": Costs::e7_to_lovelace(fee_mean_e7 + ref_fee_e7),
+                "total_fee_mean_lovelace": Costs::mean_lovelace(total_sum, n_fees),
                 "fits_tx": c.fits_tx(ExUnits { cpu: cpu_max, mem: mem_max }),
             },
         }),
@@ -591,7 +599,7 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
     let depth = text_nesting(text);
     if depth > MAX_TEXT_NESTING {
         let r = refusal(
-            "too-large",
+            TOO_LARGE,
             format!(
                 "the program has {depth} opening brackets; no program under the size cap \
                  nests that deep"
@@ -631,7 +639,7 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
 /// (no pinned executable exists for this platform).
 fn differential(args: &[String]) -> Out {
     use uplc_kit::differential as d;
-    if !d::platform_supported() {
+    if !d::platform_supported_for_this_run() {
         return (3, d::not_run_report());
     }
     let raw = args.iter().any(|a| a == "--raw");
@@ -692,7 +700,7 @@ fn differential(args: &[String]) -> Out {
 mod tests {
     use super::*;
 
-    #[test] // Task 5 re-review (d)
+    #[test]
     fn a_cost_model_failure_in_version_is_exit_2_with_error() {
         let (code, v) = version_of(Err("PlutusV3 cost model has 349 parameters".into()));
         assert_eq!(code, 2);
@@ -703,7 +711,7 @@ mod tests {
         assert_eq!(version_of(costs::mainnet()).0, 0);
     }
 
-    #[test] // Task 5 re-review M1
+    #[test]
     fn printed_errors_and_details_are_published_text() {
         let v = sanitised(json!({"ok": false, "error": "bad \u{1b}[31m\u{e9}", "detail": "x\ny"}));
         assert_eq!(

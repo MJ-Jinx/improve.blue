@@ -103,6 +103,7 @@ fn assert_cannot_check(what: &str, path: &Path) {
 
 #[test]
 fn a_response_matching_the_pin_is_ok() {
+    let _serial = serial();
     let expected = json!({
         "ok": true, "protocol_major": 11, "plutus_v3_params": 350,
         "plutus_v3_sha256": pin()["plutus_v3_sha256"], "prices_match": true, "max_tx_match": true,
@@ -125,6 +126,7 @@ fn a_response_matching_the_pin_is_ok() {
 
 #[test]
 fn one_parameter_changed_is_a_difference() {
+    let _serial = serial();
     let (code, v) = check(&edited("param.json", |v| {
         let p = &mut v["costModels"]["PlutusV3"][57];
         *p = (p.as_i64().unwrap() + 1).into();
@@ -136,6 +138,7 @@ fn one_parameter_changed_is_a_difference() {
 
 #[test]
 fn the_count_changed_is_a_difference() {
+    let _serial = serial();
     let (code, v) = check(&edited("count.json", |v| {
         v["costModels"]["PlutusV3"]
             .as_array_mut()
@@ -153,6 +156,7 @@ fn the_count_changed_is_a_difference() {
 
 #[test]
 fn the_protocol_changed_is_a_difference() {
+    let _serial = serial();
     let (code, v) = check(&edited("protocol.json", |v| {
         v["protocolVersion"]["major"] = 12.into();
     }));
@@ -163,6 +167,7 @@ fn the_protocol_changed_is_a_difference() {
 
 #[test]
 fn a_price_changed_is_a_difference() {
+    let _serial = serial();
     let (code, v) = check(&edited("steps.json", |v| {
         v["executionUnitPrices"]["priceSteps"] = 0.0000722.into();
     }));
@@ -173,8 +178,9 @@ fn a_price_changed_is_a_difference() {
     assert_differs(&v, code, "prices_match");
 }
 
-#[test] // Ruling K3
+#[test]
 fn the_reference_script_price_changed_is_a_difference() {
+    let _serial = serial();
     assert_eq!(pin()["min_fee_ref_script_cost_per_byte"], 15);
     for price in [json!(16), json!(15.5), json!(0)] {
         let (code, v) = check(&edited("refscript.json", |v| {
@@ -196,6 +202,7 @@ fn the_reference_script_price_changed_is_a_difference() {
 
 #[test]
 fn a_limit_changed_is_a_difference() {
+    let _serial = serial();
     for (name, path, value) in [
         (
             "mem.json",
@@ -213,6 +220,7 @@ fn a_limit_changed_is_a_difference() {
 
 #[test]
 fn an_unreadable_or_foreign_response_cannot_be_checked() {
+    let _serial = serial();
     let good = serde_json::to_string(&matching_response()).unwrap();
     let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check_koios/does-not-exist.json");
     assert_cannot_check("missing", &missing);
@@ -251,6 +259,7 @@ fn an_unreadable_or_foreign_response_cannot_be_checked() {
 
 #[test]
 fn a_malformed_field_cannot_be_checked() {
+    let _serial = serial();
     type Edit = fn(&mut Value);
     let cases: [(&str, Edit); 13] = [
         ("cost string", |v| {
@@ -302,6 +311,7 @@ fn a_malformed_field_cannot_be_checked() {
 
 #[test]
 fn koios_unreachable_cannot_be_checked() {
+    let _serial = serial();
     // A `curl` that fails as an offline machine's would; no request is made.
     let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check_koios/offline-bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -326,4 +336,20 @@ fn koios_unreachable_cannot_be_checked() {
         v["detail"].as_str().unwrap().contains("cannot be reached"),
         "{v}"
     );
+}
+
+/// Every test in this binary holds this lock for its whole run. On Linux,
+/// `execve` of a file that some process still has open for writing fails
+/// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+/// and then runs them; if another test thread forks (any `Command::spawn`)
+/// while the file is open for writing, the child holds a copy of that
+/// descriptor until its own exec, and an exec of the stand-in in that window
+/// fails. Writing to a temp name and renaming does not help: the inherited
+/// descriptor is on the same inode. Holding one lock from before the first
+/// write until every spawned process has exited means no fork in this
+/// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+/// showed only on Linux CI.)
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

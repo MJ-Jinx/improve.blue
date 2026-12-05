@@ -111,6 +111,10 @@ pub enum Fault {
     /// `eval::evaluate_cases` was given more than `eval::MAX_CASES` cases
     /// (`n` of them): the caller's error. Numbers only: safe to publish.
     TooManyCases { n: usize, max: usize },
+    /// The guarded twin run (`eval`'s GUARDS) did something other than return a
+    /// value or fail at a guard: it panicked, ran out of its budget, failed
+    /// elsewhere, or a guard term did not parse. Fixed text only.
+    Guard(String),
 }
 
 /// Hex text → bytes. Accepts [0-9a-fA-F] and ASCII space, \t, \n, \r anywhere; refuses a UTF-8 BOM ("bom"), any other byte ("hex", detail names the byte offset and the byte as 0xNN), an odd digit count ("hex") and no digits ("empty").
@@ -155,6 +159,28 @@ pub fn parse_hex(text: &[u8]) -> Result<Vec<u8>, Refusal> {
     Ok(out)
 }
 
+/// The refusal code of a failure of the judge itself while reading a
+/// program (a panic, or no thread): never the program's fault. Callers
+/// turn it into an infrastructure failure.
+pub const JUDGE_FAULT: &str = "judge-fault";
+/// The refusal code of a program over the size cap, or of a program file
+/// over [`MAX_PROGRAM_FILE`].
+pub const TOO_LARGE: &str = "too-large";
+/// A program file larger than this cannot hold 16,384 bytes of flat in any
+/// sane layout; it is refused without being read in full.
+pub const MAX_PROGRAM_FILE: u64 = 1 << 20;
+
+/// The refusal of a program file over [`MAX_PROGRAM_FILE`] bytes, for a
+/// program cap of `max_script_bytes` bytes of flat.
+pub fn file_too_large(max_script_bytes: usize) -> Refusal {
+    Refusal::new(
+        TOO_LARGE,
+        format!(
+            "the file is over {MAX_PROGRAM_FILE} bytes; a program is at most {max_script_bytes} bytes of flat"
+        ),
+    )
+}
+
 /// parse_hex, then in order: CBOR bytestring header (first byte 0x40..=0x5f: "cbor-wrapped", pointing at `uplc-judge import`), size cap
 /// (> max_script_bytes: "too-large", checked before decoding), decode ("decode"), bytes left after the flat filler ("trailing-bytes"), check_program.
 ///
@@ -176,7 +202,7 @@ pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
     }
     if flat.len() > costs.max_script_bytes {
         return Err(Refusal::new(
-            "too-large",
+            TOO_LARGE,
             format!(
                 "the program is {} bytes of flat; the cap is {} bytes",
                 flat.len(),
@@ -200,14 +226,16 @@ pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
 /// A judge failure as a refusal. The panic message is not used: it can quote
 /// the submission (it goes to stderr through the panic hook).
 fn fault_refusal(fault: &Fault) -> Refusal {
-    let what = match fault {
-        Fault::Spawn(_) => "the judge could not start its decoding thread",
-        Fault::Panicked(_) => "the judge's decoder panicked",
-        Fault::TooManyCases { .. } => "the judge was given too many cases",
+    let (what, phase) = match fault {
+        Fault::Spawn(_) => ("the judge could not start its decoding thread", "reading"),
+        Fault::Panicked(_) => ("the judge's decoder panicked", "reading"),
+        Fault::TooManyCases { .. } => ("the judge was given too many cases", "reading"),
+        // Raised while evaluating, never while reading: named for completeness.
+        Fault::Guard(_) => ("the judge's guarded twin run failed", "evaluating"),
     };
     Refusal::new(
-        "judge-fault",
-        format!("{what} while reading this program: a failure of the judge, not of the submission"),
+        JUDGE_FAULT,
+        format!("{what} while {phase} this program: a failure of the judge, not of the submission"),
     )
 }
 
@@ -1630,8 +1658,15 @@ mod tests {
         for f in [
             Fault::Panicked(format!("{MARKER} @someone")),
             Fault::Spawn(MARKER.into()),
+            Fault::Guard(MARKER.into()),
         ] {
             let r = fault_refusal(&f);
+            let phase = if matches!(f, Fault::Guard(_)) {
+                "while evaluating this program"
+            } else {
+                "while reading this program"
+            };
+            assert!(r.detail.contains(phase), "{}", r.detail);
             assert_eq!(r.code, "judge-fault");
             assert!(r.detail.contains("not of the submission"), "{}", r.detail);
             assert!(!r.detail.contains(MARKER), "{}", r.detail);

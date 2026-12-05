@@ -12,7 +12,7 @@ set -uo pipefail
 
 exec 3>&1 1>&2 # fd 3 is the only way to stdout
 start=$(date +%s)
-BINS="uplc-judge verify bench cases"
+BINS="uplc-judge verify bench wrapper-cases cases"
 tmp=""
 
 json_str() { # a shell string as a JSON string literal
@@ -38,31 +38,60 @@ has_bins() { # $1/bin holds every binary
 here=$(cd "$(dirname "$0")" && pwd) || fail "cannot find the script's directory"
 cd "$here/judge" || fail "no judge/ directory next to setup.sh"
 
-# A calling `cargo test` (or a developer's shell) must not change the build.
+# A calling `cargo test` (or a developer's shell) must not change the build:
+# not the compiler, a wrapper around it, its flags or the release profile
+# (which sets panic = "unwind" and overflow checks the judge relies on).
 unset RUSTUP_TOOLCHAIN CARGO_TARGET_DIR CARGO_BUILD_TARGET RUSTFLAGS \
-    CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET_DIR
+    CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET_DIR \
+    RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC \
+    CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
+# Nor may it point git (the source hash below) at another repository: a
+# calling git hook or `git -C` exports these.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
+for var in $(compgen -v CARGO_PROFILE_); do unset "$var"; done
 
-# Toolchain: rustup installs what rust-toolchain.toml names. Without rustup,
-# the cargo and rustc on PATH must already be exactly that version.
+# Toolchain: rustup installs what rust-toolchain.toml names. Either way (with
+# rustup or without it), the rustc and cargo that run here must be exactly
+# that version: the cached binaries are taken as built by it.
 channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
 [ -n "$channel" ] || fail "no channel in judge/rust-toolchain.toml"
 if command -v rustup >/dev/null 2>&1; then
     rustup toolchain install || fail "rustup toolchain install failed (see stderr)"
-else
-    for tool in cargo rustc; do
-        got=$("$tool" --version 2>/dev/null) || fail "rustup is absent and $tool is not on PATH"
-        case "$got" in
-        "$tool $channel "*) ;;
-        *) fail "rustup is absent and $tool on PATH is '$got', not $channel" ;;
-        esac
-    done
 fi
+for tool in rustc cargo; do
+    got=$("$tool" --version 2>/dev/null) ||
+        fail "$tool is not on PATH: install rustup, or Rust $channel"
+    case "$got" in
+    "$tool $channel "*) ;;
+    *) fail "$tool here is '$got', not $channel (judge/rust-toolchain.toml)" ;;
+    esac
+done
 
 # Key: every judge source file (relative path + content), never target/ or
-# bin/, in a fixed order; independent of location, file modes and listing order.
-key=$(find . \( -path ./target -o -path ./bin \) -prune -o -type f -print |
-    LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 |
-    shasum -a 256 | cut -c1-16) || fail "cannot hash judge/ sources"
+# bin/, in a fixed order, then the OS and machine (`uname -s`, `uname -m`);
+# independent of location, file modes and listing order. In a git checkout
+# that tracks judge/, only the files git lists count, so an untracked or
+# ignored file (.DS_Store, an editor's swap file, a .pyc) never changes the
+# key: `git add` a new judge file before running setup.sh by hand. Anywhere
+# else (a copy, a scoring workspace), every file counts. Both list the same
+# files of a clean checkout the same way, so they share a cache entry.
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] &&
+    git ls-files --error-unmatch Cargo.toml Cargo.lock >/dev/null 2>&1; then
+    sources() {
+        git ls-files -z -- . | tr '\0' '\n' | while IFS= read -r f; do
+            case "$f" in target/* | bin/*) continue ;; esac
+            if [ -f "$f" ]; then printf './%s\n' "$f"; fi
+        done
+    }
+else
+    sources() {
+        find . \( -path ./target -o -path ./bin \) -prune -o -type f -print
+    }
+fi
+key=$({
+    sources | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 &&
+        printf '%s %s\n' "$(uname -s)" "$(uname -m)"
+} | shasum -a 256 | cut -c1-16) || fail "cannot hash judge/ sources"
 case "$key" in
 [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
 *) fail "bad judge key '$key'" ;;

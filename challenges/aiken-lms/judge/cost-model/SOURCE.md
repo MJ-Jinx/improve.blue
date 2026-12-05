@@ -23,8 +23,7 @@ newline). From the same response:
 `priceSteps` 0.0000721 (pinned as the exact fractions 577/10000 and
 721/10000000 lovelace per unit); `maxTxExecutionUnits` 10,000,000,000 steps
 and 16,500,000 memory; `maxTxSize` 16,384 bytes; `minFeeRefScriptCostPerByte` 15 (lovelace per
-byte of reference script, pinned as `min_fee_ref_script_cost_per_byte`; the
-saved copy is the spike's `refs/koios_cli_protocol_params.json`).
+byte of reference script, pinned as `min_fee_ref_script_cost_per_byte`).
 `max_script_bytes` (16,384) is the challenge's cap on the flat script, not a
 ledger parameter.
 
@@ -55,7 +54,7 @@ lovelace (`kit/src/costs.rs`: `fee_e7`, `ref_script_fee_e7`, `total_fee_e7`).
 
 ## How long it has been true
 
-From Koios `epoch_params` history (the spike's `COST_MODEL.md` §1.1): the
+From Koios `epoch_params` history: the
 PlutusV3 model went from 297 to 350 entries at epoch 638 and has been
 unchanged since; protocol major 10 → 11 at epoch 644.
 
