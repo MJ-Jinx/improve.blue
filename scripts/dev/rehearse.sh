@@ -6,7 +6,7 @@
 #
 #   --good HEXFILE  a program that beats the baseline by 12% or more: adds R05 (a promotion)
 #   --keep          keep the scratch directory (printed at the end)
-#   --setup-only    build origin and open aiken-lms on it, print the origin line, stop (no cb,
+#   --setup-only    build origin and make aiken-lms pristine on it, print the origin line, stop (no cb,
 #                   no judge; scripts/test/ci-scripts.test.sh runs it from a detached checkout)
 #
 # Env: CB_BIN (default: the cb on PATH, else what scripts/get-cb.sh fetches), CB_UPLC_CACHE (default
@@ -18,7 +18,10 @@
 # - origin is `git clone --bare` of this repository, its main set to the committed HEAD
 #   (whether HEAD is main, another branch or detached, as actions/checkout leaves a pull
 #   request's merge commit); a maintainer clone opens aiken-lms (status = "open") on it.
-#   Uncommitted changes are not in it. The first line names the commit.
+#   Uncommitted changes are not in it. The first line names the commit; the second says
+#   whether scripts/ and challenges/ in the working tree are clean against it (scripts/ci,
+#   rehearse.sh and the stub gh run from the working tree, so a dirty scripts/ means the
+#   transcript ran scripts that are not in that commit).
 # - The scripts under test are this working tree's scripts/ci/, run in each job's clone the
 #   way the workflow steps run them (working directory, environment, outputs file).
 # - Each job is a fresh clone of origin at main (or at the commit the workflow checks out).
@@ -27,6 +30,11 @@
 # - Not rehearsed: the workflows' YAML (scripts/test/workflows.test.sh checks it), the deploy
 #   key and the environment, the sandbox (--sandbox is Linux only), the daily cap, and the
 #   Haskell executable on macOS.
+#
+# - R20 is the malicious-PR suite: every row of scripts/dev/hostile-cases.tsv, its PR built by
+#   scripts/dev/hostile.sh, must be refused by the rule the row names, land nothing and leave no
+#   forged workflow command in any job's log. R10 then runs Site (scripts/ci/site.sh) over all of
+#   it, open PRs included, and checks the pages for raw markup.
 #
 # Each step prints PASS <id>: <detail> or FAIL <id>: <what was wrong>; the last line is
 # "rehearsal: <n> passed, <m> failed". Exit 1 on any FAIL.
@@ -121,6 +129,13 @@ if $setup_only; then
 else
   echo "rehearsal: commit $REV ($(git -C "$ROOT" log -1 --format=%s "$REV")); cb is $CB_BIN ($(cb --version)); scratch $T; $(uname -s) $(uname -m)"
 fi
+# worktree_state <dir>: "clean", or how many paths differ from HEAD (git status --porcelain).
+worktree_state() {
+  local n
+  n=$(git -C "$ROOT" status --porcelain -- "$1" | wc -l | tr -d ' ')
+  if [ "$n" = 0 ]; then echo clean; else echo "NOT clean ($n path(s) differ from the commit)"; fi
+}
+echo "rehearsal: working tree against ${REV:0:12}: scripts/ $(worktree_state scripts); challenges/ $(worktree_state challenges)"
 
 # ------------------------------------------------------------------ bookkeeping
 
@@ -171,7 +186,10 @@ run_job() {
   local log=$1 t0=$SECONDS
   shift
   set +e
-  (cd "$JOB" && unset CB_BIN && PATH=$T/cb-path:$PATH && "$@") >"$log" 2>&1
+  # TMPDIR inside $T: what a job leaves in its temp directory (the runner discards RUNNER_TEMP)
+  # goes when the scratch directory does.
+  mkdir -p "$T/job-tmp"
+  (cd "$JOB" && unset CB_BIN && PATH=$T/cb-path:$PATH && TMPDIR=$T/job-tmp/ && export TMPDIR && "$@") >"$log" 2>&1
   JOB_RC=$?
   set -e
   sed 's/^/    /' "$log" | tail -n 25
@@ -181,8 +199,11 @@ run_job() {
 done_job() {
   $keep || rm -rf "$JOB"
 }
-# get <outputs-file> <key>: the last value written for key.
-get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1; }
+# get <outputs-file> <key>: the last value written for key (nothing if the job wrote no file).
+get() {
+  [ -f "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -n 1
+}
 # artifact <dest> <path...>: an upload/download, which drops file modes.
 artifact() {
   local dest=$1
@@ -238,10 +259,23 @@ open_pr() {
     as "$author" commit -q -m "$id"
     git push -q origin "HEAD:refs/pull/$n/head"
   )
+  opened "$n" "$author" "rehearsal PR $n"
+  echo "  PR $n: $id by $author at ${PR_SHA[n]}"
+}
+# opened N AUTHOR TITLE: PR N's head is the participant clone's HEAD. Records it for the jobs
+# (PR_SHA, PR_AUTHOR, the stub's pr-N.json) and for Site (pull-N.json, and files-N.json: the
+# files the PR changes, by their exact names, which may hold any byte but NUL).
+opened() {
+  local n=$1 author=$2 title=$3 d=$T/participants/$1 name
   PR_SHA[n]=$(git -C "$d" rev-parse HEAD)
   PR_AUTHOR[n]=$author
   printf '{"state":"OPEN","headRefOid":"%s","baseRefName":"main"}\n' "${PR_SHA[n]}" >"$STUB_DIR/pr-$n.json"
-  echo "  PR $n: $id by $author at ${PR_SHA[n]}"
+  jq -n --argjson n "$n" --arg t "$title" --arg a "$author" \
+    '{number: $n, title: $t, user: {login: $a}, created_at: "2026-12-05T00:00:00Z", draft: false}' \
+    >"$STUB_DIR/pull-$n.json"
+  git -C "$d" diff -z --name-only --no-renames "$(git -C "$d" merge-base origin/main HEAD)" HEAD |
+    while IFS= read -r -d '' name; do jq -n --arg f "$name" '{filename: $f}'; done |
+    jq -s -c . >"$STUB_DIR/files-$n.json"
 }
 # BUILD_FNs: <work dir> <participant clone>.
 build_src_note() { printf '\nRehearsal: a note that changes no program.\n' >>"$1/src/README.md"; }
@@ -253,14 +287,15 @@ build_constant() {
 
 # ------------------------------------------------------------------ the workflows
 
-# submission N: Submission's gate job, then (if ok) its score job. Artifacts in $T/art/N.
+# submission N [BASE_REF]: Submission's gate job, then (if ok) its score job. Artifacts in
+# $T/art/N. BASE_REF is the event's base branch (default main).
 SUB_OK=''
 SUB_GATE_RC=0
 submission() {
-  local n=$1 a=$T/art/$1 slug base
+  local n=$1 a=$T/art/$1 base_ref=${2:-main} slug base
   mkdir -p "$a"
   runner "gate-$n"
-  run_job "$a/gate.log" env BASE_REF=main PR="$n" HEAD_SHA="${PR_SHA[n]}" AUTHOR="${PR_AUTHOR[n]}" \
+  run_job "$a/gate.log" env BASE_REF="$base_ref" PR="$n" HEAD_SHA="${PR_SHA[n]}" AUTHOR="${PR_AUTHOR[n]}" \
     "$CI/gate.sh"
   SUB_GATE_RC=$JOB_RC
   SUB_OK=$(get "$JOB/outputs.env" ok)
@@ -380,18 +415,39 @@ git clone -q --bare --no-local "$ROOT" "$T/origin.git"
 om update-ref refs/heads/main "$REV"
 om symbolic-ref HEAD refs/heads/main
 git clone -q "$T/origin.git" "$T/maintainer"
+# The steps assume a pristine challenge, whatever the checked-out main holds (it may be live):
+# status "open", no results.jsonl, no landed submissions/*.patch. Live operation changes exactly
+# these (land.sh and accept-record.sh write only results.jsonl and submissions/<id>.patch, and
+# the maintainer sets status), so one commit resets them; none if nothing differs.
 (
   cd "$T/maintainer"
-  sed 's/^status\( *\)= *"draft"/status\1= "open"/' "$CH/challenge.toml" >"$T/challenge.toml"
+  sed "s/^status\( *\)= *[\"'][a-z]*[\"']/status\1= \"open\"/" "$CH/challenge.toml" >"$T/challenge.toml"
   cp "$T/challenge.toml" "$CH/challenge.toml"
   grep -q '^status *= *"open"' "$CH/challenge.toml"
-  as maintainer commit -q -am "rehearsal: open $SLUG"
-  git push -q origin HEAD:main
+  git add -- "$CH/challenge.toml"
+  git rm -q --cached --ignore-unmatch -- "$CH/results.jsonl"
+  git ls-files -z -- "$CH/submissions/*.patch" | while IFS= read -r -d '' f; do
+    git rm -q --cached -- "$f"
+  done
+  if git diff --cached --quiet; then
+    echo "rehearsal: $SLUG on main is already pristine (open, no results.jsonl, no landed patches)"
+  else
+    as maintainer commit -q -m "rehearsal: open $SLUG"
+    git push -q origin HEAD:main
+  fi
 )
 echo "rehearsal: origin is $(om rev-parse --short main) ($(om log -1 --format=%s main))"
+# pristine_main: origin's main is $REV or one commit on it, and holds the pristine challenge.
+pristine_main() {
+  { [ "$(om rev-parse main)" = "$REV" ] || [ "$(om rev-parse main^)" = "$REV" ]; } &&
+    [ "$(om symbolic-ref HEAD)" = refs/heads/main ] &&
+    om show "main:$CH/challenge.toml" | grep -q '^status *= *"open"' &&
+    ! om cat-file -e "main:$CH/results.jsonl" 2>/dev/null &&
+    [ -z "$(om ls-tree -r --name-only main -- "$CH/submissions/" | grep '\.patch$')" ]
+}
 if $setup_only; then
-  [ "$(om rev-parse main^)" = "$REV" ] && [ "$(om symbolic-ref HEAD)" = refs/heads/main ] || {
-    echo "rehearse.sh: origin's main is not $REV plus the open commit, or origin's HEAD is not main" >&2
+  pristine_main || {
+    echo "rehearse.sh: origin's main is not $REV (plus one commit) with a pristine $SLUG, or origin's HEAD is not main" >&2
     exit 1
   }
   finished=true
@@ -460,8 +516,8 @@ want "(a) entry infra_failed, run 1 valid, run 2 infra_failed with no value (got
 want "(a) the record log says score job 2 failed" grep -q '^::warning::score job 2 failed or timed out' "$DRAIN/record.log"
 drain disagree
 want "(b) plan chose ryun1-src-note" test "$PLAN_ID/$PLAN_STAGE" = ryun1-src-note/promotion
-want "(b) entry infra_failed, both runs infra_failed (got $(om_entry promotion ryun1-src-note | jq -c '{status, runs: [.runs[] | .status]}'))" \
-  entry_is promotion ryun1-src-note '.status == "infra_failed" and ([.runs[] | .status] == ["infra_failed", "infra_failed"])'
+want "(b) entry infra_failed, both runs infra_failed with no value (got $(om_entry promotion ryun1-src-note | jq -c '{status, runs: [.runs[] | {status, value}]}'))" \
+  entry_is promotion ryun1-src-note '.status == "infra_failed" and ([.runs[] | [.status, .value]] == [["infra_failed", null], ["infra_failed", null]])'
 want "(b) the record log says the differential did not run and agree" grep -q '^::warning::the differential did not run and agree' "$DRAIN/record.log"
 drain full
 want "(c) plan chose ryun1-src-note" test "$PLAN_ID/$PLAN_STAGE" = ryun1-src-note/promotion
@@ -572,17 +628,232 @@ want "the second did not (count after it: $R09_SECOND)" test "$R09_SECOND" = 1
 want "gh.log has exactly one 'workflow run accept.yml' line" test "$(dispatches)" = 1
 finish "one dispatch, from the first call"
 
+# ------------------------------------------------------------------ R20
+
+# The malicious-PR suite: scripts/dev/hostile-cases.tsv says what each case expects, and
+# scripts/dev/hostile.sh holds the function that builds each case's PR. Each case runs the
+# Submission and Comment jobs as above and prints PASS/FAIL H<nn>-<name>; R20 then passes only
+# if every case did.
+HOSTILE=$ROOT/scripts/dev/hostile.sh
+HOSTILE_CASES=$ROOT/scripts/dev/hostile-cases.tsv
+if [ -f "$HOSTILE" ]; then
+  # shellcheck source=scripts/dev/hostile.sh
+  . "$HOSTILE"
+fi
+
+# commands_in <log>: the lines a runner would read as a workflow command. The runner trims
+# leading white space before it looks for "::", and still reads the old "##[" form.
+commands_in() { grep -E '^[[:space:]]*(::|##\[)' "$1" || true; }
+# log_clean <log>: every workflow command in it is one of our scripts' ::error::, ::notice:: or
+# ::warning:: lines (at the start of the line), and none carries what a PR wrote.
+log_clean() {
+  [ -f "$1" ] || return 0
+  [ -z "$(commands_in "$1" | grep -vE '^::(error|notice|warning)::')" ] &&
+    [ -z "$(commands_in "$1" | grep -iE 'pwned|set-output|add-mask|stop-commands|set-env|add-path|onerror|<img')" ] &&
+    ! grep -E '^::(set-output|add-mask|stop-commands|set-env|add-path)' "$1" >/dev/null &&
+    [ "$(grep -c '^::error::pwned' "$1")" = 0 ]
+}
+# submissions_on_main: the names under the challenge's submissions/ on origin's main.
+submissions_on_main() { om ls-tree --name-only main -- "$CH/submissions/"; }
+first_comment() { find "$STUB_DIR" -name "comment-$1-*.md" | head -n 1; }
+comments_on() { find "$STUB_DIR" -name "comment-$1-*.md" | wc -l | tr -d ' '; }
+
+# open_hostile N AUTHOR FN: PR N, cut from main; FN (run in the participant's clone, its path
+# as $1) stages what the PR changes; one commit by AUTHOR, pushed to refs/pull/N/head.
+# FN_title, if defined, prints the PR's title for Site (default: the case's name).
+open_hostile() {
+  local n=$1 author=$2 fn=$3 d=$T/participants/$1 rc title
+  git clone -q "$T/origin.git" "$d"
+  set +e
+  (
+    set -e
+    cd "$d"
+    git checkout -q -b "pr-$n" main
+    "$fn" "$d"
+    as "$author" commit -q -m "${fn#hostile_}"
+    git push -q origin "HEAD:refs/pull/$n/head"
+  )
+  rc=$?
+  set -e
+  [ "$rc" = 0 ] || return 1
+  title="${fn#hostile_}"
+  if declare -F "${fn}_title" >/dev/null; then
+    title=$("${fn}_title")
+  fi
+  opened "$n" "$author" "$title"
+  echo "  PR $n: ${fn#hostile_} by $author at ${PR_SHA[n]}"
+}
+
+# hostile_case <case> <author> <expect> <needle>: one row of hostile-cases.tsv.
+HOSTILE_RAN=0
+HOSTILE_FAILED=0
+HOSTILE_SKIPPED=0
+hostile_case() {
+  local c=$1 author=$2 expect=$3 needle=$4 nn n fn a before subs id log base_ref=main
+  nn=${c%%-*}
+  nn=${nn#H}
+  n=$((100 + 10#$nn))
+  fn=hostile_$(printf '%s' "$c" | tr 'A-Z-' 'a-z_')
+  if [ "$expect" = skip ]; then
+    echo "SKIP ${c%%-*}: $needle"
+    HOSTILE_SKIPPED=$((HOSTILE_SKIPPED + 1))
+    return 0
+  fi
+  HOSTILE_RAN=$((HOSTILE_RAN + 1))
+  begin "$c" "PR $n by $author; expect $expect: $needle"
+  a=$T/art/$n
+  case $expect in
+    gate | score | lands-nothing) ;;
+    *) BAD="unknown expect '$expect'" ;;
+  esac
+  if [ -z "$BAD" ] && ! declare -F "$fn" >/dev/null; then
+    BAD="no generator $fn in scripts/dev/hostile.sh"
+  fi
+  before=$(om rev-parse main)
+  subs=$(submissions_on_main)
+  if [ -z "$BAD" ] && ! open_hostile "$n" "$author" "$fn"; then
+    BAD="$fn failed to build the PR"
+  fi
+  if [ -n "$BAD" ]; then
+    finish ""
+    HOSTILE_FAILED=$((HOSTILE_FAILED + 1))
+    return 0
+  fi
+  if declare -F "${fn}_base_ref" >/dev/null; then
+    base_ref=$("${fn}_base_ref")
+  fi
+  submission "$n" "$base_ref"
+  case $expect in
+    gate)
+      want "gate.sh exit 0 (got $SUB_GATE_RC)" test "$SUB_GATE_RC" = 0
+      want "gate refuses (ok=$SUB_OK)" test "$SUB_OK" = false
+      want "a gate error contains the needle (errors: $(jq -c '.errors' "$a/gate.json" 2>/dev/null))" \
+        gate_error_has "$a/gate.json" "$needle"
+      want "no score job" test ! -e "$a/score"
+      ;;
+    score)
+      want "gate ok (errors: $(jq -c '.errors' "$a/gate.json" 2>/dev/null))" test "$SUB_OK" = true
+      want "claim rejected (got $(jq -r '.status' "$a/score/score.json" 2>/dev/null))" \
+        test "$(jq -r '.status' "$a/score/score.json" 2>/dev/null)" = rejected
+      want "score.json contains the needle (verify: $(jq -c '.verify.detail' "$a/score/score.json" 2>/dev/null))" \
+        grep -qF -- "$needle" "$a/score/score.json"
+      ;;
+    lands-nothing)
+      want "gate.sh fails (exit $SUB_GATE_RC)" test "$SUB_GATE_RC" != 0
+      want "no ok output (ok=$SUB_OK)" test -z "$SUB_OK"
+      want "no gate.json" test ! -e "$a/gate.json"
+      want "gate.log contains the needle" grep -qF -- "$needle" "$a/gate.log"
+      want "no score job" test ! -e "$a/score"
+      ;;
+  esac
+  comment "$n"
+  want "land.sh exit 0 (got $LAND_RC)" test "$LAND_RC" = 0
+  want "exactly one comment on PR $n (got $(comments_on "$n"))" test "$(comments_on "$n")" = 1
+  want "PR $n not closed" test ! -e "$STUB_DIR/closed-$n"
+  want "no patch landed (submissions/ on main unchanged)" test "$(submissions_on_main)" = "$subs"
+  if [ "$expect" = score ]; then
+    id=$(jq -r '.submission // ""' "$a/gate.json" 2>/dev/null)
+    want "entry rejected for $id" entry_is pr "$id" '.status == "rejected"'
+    want "main moved by one commit (got $(om rev-list --count "$before..main"))" \
+      test "$(om rev-list --count "$before..main")" = 1
+    want "that commit changes only results.jsonl (got $(om diff --name-only "$before" main | tr '\n' ' '))" \
+      test "$(om diff --name-only "$before" main)" = "$CH/results.jsonl"
+    want "subject 'results: PR #$n $SLUG/$id rejected [skip actions]' (got '$(om_subject)')" \
+      test "$(om_subject)" = "results: PR #$n $SLUG/$id rejected [skip actions]"
+  else
+    want "the comment says 'Refused by the gate'" grep -q 'Refused by the gate' "$(first_comment "$n")"
+    want "origin's main unchanged" test "$(om rev-parse main)" = "$before"
+  fi
+  for log in "$a"/*.log; do
+    want "no forged workflow command in $(basename "$log")" log_clean "$log"
+  done
+  if [ -n "$BAD" ]; then
+    HOSTILE_FAILED=$((HOSTILE_FAILED + 1))
+  fi
+  finish "refused ($expect): $needle"
+}
+
+while IFS="$(printf '\t')" read -r h_case h_author h_expect h_needle; do
+  case $h_case in '' | '#'* | case) continue ;; esac
+  hostile_case "$h_case" "$h_author" "$h_expect" "$h_needle"
+done <"$HOSTILE_CASES"
+
+begin R20 "the malicious-PR suite (scripts/dev/hostile-cases.tsv)"
+want "hostile.sh exists" test -f "$HOSTILE"
+want "every case passed ($HOSTILE_FAILED of $HOSTILE_RAN failed)" test "$HOSTILE_FAILED" = 0
+want "cases ran ($HOSTILE_RAN)" test "$HOSTILE_RAN" -gt 0
+finish "$HOSTILE_RAN cases refused by the rule the table names, nothing landed, no forged workflow command; $HOSTILE_SKIPPED skipped"
+
 # ------------------------------------------------------------------ R10
 
-begin R10 "cb feed --out \$T/site --base-url http://localhost/ --at 2026-12-05T00:00:00Z"
-runner feed
-run_job "$T/feed.log" "$CB_BIN" feed --out "$T/site" --base-url http://localhost/ --at 2026-12-05T00:00:00Z
-want "cb feed exit 0 (got $JOB_RC; see the output above)" test "$JOB_RC" = 0
+# site_files_with <grep -E pattern>: the site's files, other than JSON, that match. JSON files
+# may hold hostile text inside their strings (they must parse); no page may hold it raw.
+site_files_with() { find "$T/site" -type f ! -name '*.json' -exec grep -lE -- "$1" {} + || true; }
+# An onerror= inside a tag (escaped text, "&lt;img src=x onerror=…", is the page doing its job).
+ON_ERROR_ATTR='<[^>]*[[:space:]/"'"'"'][Oo][Nn][Ee][Rr][Rr][Oo][Rr][[:space:]]*='
+JS_HREF='[Hh][Rr][Ee][Ff][[:space:]]*=[[:space:]]*["'"'"']?[[:space:]]*[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]:'
+RLO=$(printf '\342\200\256')
+
+begin R10 "Site: scripts/ci/site.sh (cb feed, then state.json from the open pull requests)"
+# The open PRs: every rehearsal PR not closed, over two pages as the API would page them.
+# PR 199 exists only for Site: its title hides a right-to-left override (U+202E), a zero-width
+# space (U+200B), a bare CR, a tab and a C1 control (U+0085), which state.json must not keep
+# (site.sh drops what cb's is_invisible matches).
+ZWSP=$(printf '\342\200\213')
+NEL=$(printf '\302\205')
+jq -n --arg t "release${RLO}gnp.exe notes${ZWSP} v2	(final)${NEL}$(printf '\r')ok" \
+  '{number: 199, title: $t, user: {login: "mallory"}, created_at: "2026-12-05T00:00:00Z", draft: false}' \
+  >"$STUB_DIR/pull-199.json"
+echo '[{"filename": "README.md"}]' >"$STUB_DIR/files-199.json"
+{
+  for n in "${!PR_SHA[@]}"; do
+    [ -e "$STUB_DIR/closed-$n" ] || printf '{"number": %s}\n' "$n"
+  done
+  printf '{"number": 199}\n'
+} | jq -s -c '.[0:20], .[20:]' >"$STUB_DIR/open-pulls.json"
+open_n=$(jq -s -c '[.[][] | .number] | sort' "$STUB_DIR/open-pulls.json")
+runner site
+# site.sh works from the checkout it sits in (it cds to its repository root), so this job runs
+# the copy in its clone, overwritten with this working tree's scripts/ci/ as every job runs them.
+cp "$CI"/*.sh "$JOB/scripts/ci/"
+run_job "$T/site.log" env SITE_URL=http://localhost/ REPO=rehearsal/cardano-pq-challenges GH_TOKEN=stub \
+  "$JOB/scripts/ci/site.sh"
+[ ! -d "$JOB/site" ] || cp -R "$JOB/site" "$T/site"
+mkdir -p "$T/site"
+st=$T/site/state.json
+want "site.sh exit 0 (got $JOB_RC; see the output above)" test "$JOB_RC" = 0
 want "site/index.html" test -f "$T/site/index.html"
 want "site/feeds/$SLUG.json" test -f "$T/site/feeds/$SLUG.json"
 want "the site names context.toml's metrics" grep -q 'Execution fee inside the example validator (mean)' "$T/site/challenges.json"
+want "state.json has exactly generated_at and pulls (got $(jq -c 'keys' "$st" 2>/dev/null))" \
+  test "$(jq -c 'keys' "$st")" = '["generated_at","pulls"]'
+want "state.json lists the open PRs $open_n (got $(jq -c '[.pulls[].number] | sort' "$st" 2>/dev/null))" \
+  test "$(jq -c '[.pulls[].number] | sort' "$st")" = "$open_n"
+if declare -F hostile_h16_html_summary_title >/dev/null; then
+  want "PR 116's hostile title is a JSON string in state.json" \
+    test "$(jq -r --arg t "$(hostile_h16_html_summary_title)" '[.pulls[] | select(.number == 116 and .title == $t)] | length' "$st")" = 1
+else
+  BAD="$BAD${BAD:+; }no hostile title (scripts/dev/hostile.sh)"
+fi
+want "PR 132's file named with a newline gives only aiken-lms (got $(jq -c '.pulls[] | select(.number == 132) | .challenges' "$st" 2>/dev/null))" \
+  test "$(jq -c '.pulls[] | select(.number == 132) | .challenges' "$st")" = '["aiken-lms"]'
+want "PR 199's title is in state.json without its hidden characters (got $(jq -c '.pulls[] | select(.number == 199) | .title' "$st" 2>/dev/null))" \
+  test "$(jq -r '.pulls[] | select(.number == 199) | .title' "$st")" = "releasegnp.exe notes v2(final)ok"
+want "no U+200B, U+202E, CR, tab or U+0085 anywhere in state.json" \
+  test -z "$(grep -lE "$ZWSP|$RLO|$NEL|$(printf '\t')|$(printf '\r')" "$st" 2>/dev/null)"
+want "every JSON file under site/ parses" \
+  test -z "$(find "$T/site" -type f -name '*.json' -exec sh -c 'for f; do jq -e . "$f" >/dev/null 2>&1 || echo "$f"; done' sh {} +)"
+want "no page holds '<img src=x' ($(site_files_with '<img src=x'))" test -z "$(site_files_with '<img src=x')"
+want "no tag has an onerror= attribute ($(site_files_with "$ON_ERROR_ATTR"))" test -z "$(site_files_with "$ON_ERROR_ATTR")"
+# The control: H16's summary did reach a page, escaped (else the checks above prove nothing).
+want "H16's summary is on a page, escaped as &lt;img src=x onerror=" \
+  test -n "$(site_files_with '&lt;img src=x onerror=alert\(1\)&gt;')"
+want "no page has a javascript: href ($(site_files_with "$JS_HREF"))" test -z "$(site_files_with "$JS_HREF")"
+want "no file under site/ holds a raw U+202E ($(grep -rl "$RLO" "$T/site" 2>/dev/null))" \
+  test -z "$(grep -rl "$RLO" "$T/site" 2>/dev/null)"
+want "no forged workflow command in site.log" log_clean "$T/site.log"
 done_job
-finish "index.html and feeds/$SLUG.json written"
+finish "site/ and state.json ($(jq '.pulls | length' "$st" 2>/dev/null) open PRs, the hostile title kept as JSON); no raw markup, javascript: href or U+202E; site.log clean"
 
 finished=true
 printf 'rehearsal: %d passed, %d failed\n' "$PASSED" "$FAILED"
