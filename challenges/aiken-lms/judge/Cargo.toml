@@ -9,7 +9,7 @@ edition = "2021"
 [profile.release]
 panic = "unwind"
 
-# Tests only (Ruling B21): the LMS case generator hashes about a million
+# Tests only: the LMS case generator hashes about a million
 # times per key. Measured: lms_gen took 387.85 s with everything at
 # opt-level 0 and 14.86 s with these three overrides. `harness` is here as
 # well as the hashing crates because, with only hbs-lms and sha2 optimised,

@@ -13,6 +13,9 @@ BUMP="$REPO/scripts/dev/bump-cb.sh"
 
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/get-cb-test.XXXXXX")
 trap 'rm -rf "$BASE"' EXIT
+# A TMPDIR that ends in / (macOS's default) gives "//" in the path, and
+# get-cb.sh prints normalised paths: normalise once, here.
+BASE=$(CDPATH='' cd -- "$BASE" && pwd -P)
 T="$BASE/t"
 mkdir -p "$T/srv" "$T/stub" "$T/pins"
 

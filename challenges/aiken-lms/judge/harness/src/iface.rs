@@ -74,7 +74,7 @@ const VERIFY_SALT: u64 = 0x5645_5249_4659;
 
 /// Mixed into the seed of the separate stream the agreed-typecode `range`
 /// cases draw from ("AGREED"): never the main stream, so adding them left
-/// every other case unchanged (Ruling B27).
+/// every other case unchanged.
 const AGREED_SALT: u64 = 0x4147_5245_4544;
 
 /// LM-OTS typecodes the agreed cases never draw: the contract's (3), the
@@ -287,10 +287,10 @@ fn draw_except(rng: &mut ChaCha20Rng, not: &[u32]) -> u32 {
 /// stream):
 /// - `range.0..11`: one u32 field set to a value outside the contract, on
 ///   an otherwise valid signature;
-/// - `range.12..15` (Ruling B25): the key and the signature relabelled
+/// - `range.12..15`: the key and the signature relabelled
 ///   alike, so a verifier that only checks that the signature's typecodes
 ///   equal the key's, or that Nspk + 1 = L, accepts them;
-/// - `range.16..29` (Ruling B27): more codes agreed on both sides, so that
+/// - `range.16..29`: more codes agreed on both sides, so that
 ///   no verifier can pass by enumerating the codes it rejects or by
 ///   defaulting an unknown code to the contract's: fixed OTS and LMS codes
 ///   0xFF, 0, the SHAKE codes of the contract's lengths, the contract's code
@@ -449,17 +449,18 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 /// 7. `trap` (on `salted[0]`'s key): `root0..31` (pk[28+i]), then `I0..15`
 ///    (pk[12+i]), each xored with `nonzero` → -1 (48 cases).
 ///
-/// No two cases of one seed are identical (Ruling B23). Classes 1–5 cannot
+/// No two cases of one seed are identical. Classes 1–5 cannot
 /// coincide: they change different bytes or lengths, or set a byte to a
 /// value the others cannot have. A mutation or trap equal to any earlier
 /// case (for example a mutation of a header high byte that equals a
 /// `header` case) redraws its random choice from the same stream until it
 /// differs. Where no collision happens no extra draw is made.
 ///
-/// The cases Ruling B25 added sit at the ends of their classes (`index.5`,
-/// `index.6`, `range.12..15`) and draw nothing, and those Ruling B27 added
-/// (`range.16..29`) draw only from their own stream, so every earlier case
-/// keeps its label and bytes (a test pins the digests).
+/// The cases added in the second round (the fixed messages and the
+/// consistent relabellings: `index.5`, `index.6`, `range.12..15`) sit at
+/// the ends of their classes and draw nothing, and those added in the third
+/// (the agreed codes, `range.16..29`) draw only from their own stream, so
+/// every earlier case keeps its label and bytes (a test pins the digests).
 pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
     verify_lms_traced(seed).0
 }

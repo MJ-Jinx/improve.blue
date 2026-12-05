@@ -140,7 +140,7 @@ fn verify_cases_have_seven_classes_in_order() {
     assert_eq!(index[..4], [0, 1, 1022, 1023]);
     let leaves: HashSet<i64> = q1.iter().chain(&index).copied().collect();
     assert_eq!(leaves.len(), 23);
-    // The two fixed messages (Ruling B25): empty, and 4,096 bytes i mod 251.
+    // The two fixed messages: empty, and 4,096 bytes i mod 251.
     let fixed: Vec<&LmsCase> = lms.iter().filter(|c| c.class == "index").skip(5).collect();
     assert_eq!(fixed[0].msg, b"");
     assert_eq!(
@@ -264,7 +264,7 @@ fn the_header_class_covers_every_high_byte() {
 /// A case's three arguments.
 type Args<'a> = (&'a [u8], &'a [u8], &'a [u8]);
 
-/// Pairs of identical cases (by label): there must be none (Ruling B23).
+/// Pairs of identical cases (by label): there must be none.
 fn duplicates(cs: &[LmsCase]) -> Vec<(String, String)> {
     let kit: Vec<_> = cs.iter().map(LmsCase::to_case).collect();
     let labels = harness::labels(&kit);
@@ -353,7 +353,7 @@ fn no_repeated_case_over_256_seeds() {
     assert_eq!(seeds, REDRAWING);
 }
 
-/// The cases Ruling B25 appended (`index.5`, `index.6`, `range.12..15`).
+/// The cases appended in the second round (`index.5`, `index.6`, `range.12..15`).
 fn appended_b25(label: &str) -> bool {
     [
         "index[5]",
@@ -366,7 +366,7 @@ fn appended_b25(label: &str) -> bool {
     .contains(&label)
 }
 
-/// The cases Ruling B27 appended (`range.16..29`).
+/// The cases appended in the third round, the agreed codes (`range.16..29`).
 fn appended_b27(label: &str) -> bool {
     (16..30).any(|i| label == format!("range[{i}]"))
 }
@@ -415,8 +415,8 @@ const PINS: [(u64, &str); 3] = [
     ),
 ];
 
-/// The same digest over every case but those Ruling B27 appended: the pins
-/// of the 203-case set before B27 (commit 02bb6ea).
+/// The same digest over every case but those the third round appended: the
+/// pins of the 203-case set before it (commit 02bb6ea).
 const PINS_BEFORE_B27: [(u64, &str); 3] = [
     (
         1,
@@ -432,8 +432,8 @@ const PINS_BEFORE_B27: [(u64, &str); 3] = [
     ),
 ];
 
-/// The same digest over every case but those Rulings B25 and B27 appended:
-/// the pins of the 197-case set before B25 (commit 04f666f). Every earlier
+/// The same digest over every case but those the second and third rounds
+/// appended: the pins of the 197-case set before them (commit 04f666f). Every earlier
 /// case keeps its label and its (pk, msg, sig, expect) bytes.
 const PINS_BEFORE_B25: [(u64, &str); 3] = [
     (
@@ -549,7 +549,7 @@ fn every_case_is_what_its_class_says() {
             }
         }
         assert_eq!(lax, HBS_LMS_LAX, "seed {seed}");
-        // The agreed cases (Ruling B27): both sides carry the same code, and
+        // The agreed cases: both sides carry the same code, and
         // the drawn codes avoid the contract's, the RFC's other SHA-256 ones
         // and the fixed ones, and differ from each other.
         let agreed = &cs[RANGE + 16..RANGE + 30];
@@ -1003,7 +1003,7 @@ fn the_limits_follow_the_number_of_cases() {
     assert!(secs(v).1 < 3_600.0 && 2.0 * secs(b).1 < 3_600.0);
 }
 
-// ---- case ids (Ruling B23) ----
+// ---- case ids ----
 
 /// The kit's rule for a cases-file id (`uplc-judge`'s `valid_id`):
 /// 1 to 64 characters from `A-Z a-z 0-9 . _ -`.

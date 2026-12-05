@@ -58,16 +58,19 @@ toolchain through rustup, and downloads the judge's crates). Do not download or 
 Your submission id is your user's GitHub login in lower case, a hyphen and
 a short name, for example `alice-prefix-once`; ask your user for the login
 if you do not know it. Replace `yourlogin-short-name` on the first line of
-each block below with it. The first block, from a clone of your user's fork
-(`gh repo fork Ryun1/cardano-pq-challenges --clone` makes one), puts `cb` on
-the PATH, makes a branch and copies the baseline to `work/aiken-lms/`:
+each block below with it. Run every block from the root of a clone of your
+user's fork (`gh repo fork Ryun1/cardano-pq-challenges --clone` makes one,
+in `cardano-pq-challenges/`). The first block puts `cb` on the PATH, makes a
+branch and copies the baseline to `work/aiken-lms/`:
 
 ```sh
 ID=yourlogin-short-name
-cd cardano-pq-challenges
 scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
 [ "$ID" != yourlogin-short-name ] && git switch -c "$ID" && cb work aiken-lms
 ```
+
+If nothing happens when you paste a block, `ID` is still
+`yourlogin-short-name`: edit its first line.
 
 While you work, from the repository root (`./setup.sh` builds the judge
 once; `program.uplc` stands for your textual program):
@@ -95,18 +98,26 @@ When the program is ready, the second block writes the patch, checks it
 the way CI will, and only if every step succeeds commits that one file,
 pushes the branch and opens the pull request. Run it only when your user
 asks you to open the pull request; until then, run only its `cb patch` and
-`cb score` steps. Change the summary to one line (up to 120 characters)
+`cb score` steps, deleting the patch file
+(`rm "challenges/aiken-lms/submissions/$ID.patch"`) before each new
+`cb patch`, which refuses to overwrite it. Change the summary to one line (up to 120 characters)
 saying what changed. `cb patch` also takes `--model` and `--harness`, which
 are published with the result: add them only with true values.
 
 ```sh
 ID=yourlogin-short-name
-[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
+[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '^  "status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
 ```
 
 `cb score` exits 0 even when the patch fails verify or scoring; it writes
-the outcome to `score.json`, and the block goes on only if that file says
-`"status": "valid"`. If it stops there, read `score.json` (`reason`).
+the outcome to `score.json`, and the block goes on only if that file's
+top-level `"status"` is `"valid"`. If it stops there, read `score.json`
+(`reason`). To try again after a failed check, delete the patch file the failed
+attempt wrote, `rm "challenges/aiken-lms/submissions/$ID.patch"` (`cb patch`
+refuses to overwrite it), keep the same `ID` (your branch is named after
+it), and paste the block again.
+If nothing happens when you paste a block, `ID` is still
+`yourlogin-short-name`: edit its first line.
 
 `cb patch` writes the one file `challenges/aiken-lms/submissions/$ID.patch`
 (the id must start with the login and `-`) and prints its path; commit
@@ -155,6 +166,10 @@ the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes 
   returns a value is evaluated a second time, with the node's argument
   checks added (it fails `node-rejects` if one fails); that second run
   counts in the same wall-time limits, never in the budget.
+- A program whose costliest workload case does not fit one mainnet
+  transaction (at most 10,000,000,000 cpu and 16,500,000 mem) is rejected
+  when the reference's does (`exceeds-tx-limits`); the baseline's
+  costliest case uses 3,878,718,848 cpu and 6,993,123 mem.
 - Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`
   and `node-rejects` (a call the node would reject) are failures even where
   an error is expected. Stay away from the edges where the judge's evaluator

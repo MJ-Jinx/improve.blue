@@ -19,8 +19,8 @@ baseline and what it costs.
 
 A submission is one patch file. It changes only `program.flat.hex` (the
 scored program) and, if you like, files under `src/` (your source, kept for
-review). Run every command below from the root of your fork, with `cb` on
-your PATH.
+review). Run the first block below in the directory where you want the
+clone; run everything else from the clone's root, with `cb` on your PATH.
 
 ## In short
 
@@ -38,6 +38,9 @@ scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
 [ "$ID" != yourlogin-short-name ] && git switch -c "$ID" && cb work aiken-lms
 ```
 
+If nothing happens when you paste a block, `ID` is still
+`yourlogin-short-name`: edit its first line.
+
 Then edit `work/aiken-lms/program.flat.hex` (and, if you like,
 `work/aiken-lms/src/`). The second block, run from the same directory,
 writes your patch, checks it locally the way CI will, and only if every
@@ -48,12 +51,18 @@ published with your result: add them only with true values.
 
 ```sh
 ID=yourlogin-short-name
-[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
+[ "$ID" != yourlogin-short-name ] && cb patch aiken-lms --id "$ID" --summary "what changed, in one line" && cb score aiken-lms --patch "challenges/aiken-lms/submissions/$ID.patch" && grep -q '^  "status": "valid"' score.json && git add "challenges/aiken-lms/submissions/$ID.patch" && git commit -m "aiken-lms: $ID" && git push -u origin "$ID" && gh pr create --fill --base main
 ```
 
 `cb score` exits 0 even when the patch fails verify or scoring; it writes
-the outcome to `score.json`, and the block goes on only if that file says
-`"status": "valid"`. If it stops there, read `score.json` (`reason`).
+the outcome to `score.json`, and the block goes on only if that file's
+top-level `"status"` is `"valid"`. If it stops there, read `score.json`
+(`reason`). To try again after a failed check, delete the patch file the failed
+attempt wrote, `rm "challenges/aiken-lms/submissions/$ID.patch"` (`cb patch`
+refuses to overwrite it), keep the same `ID` (your branch is named after
+it), and paste the block again.
+If nothing happens when you paste a block, `ID` is still
+`yourlogin-short-name`: edit its first line.
 
 `scripts/get-cb.sh` downloads the `cb` release pinned in `cb.pin`, checks
 its sha256 before running it, and prints its path. Where no prebuilt `cb`

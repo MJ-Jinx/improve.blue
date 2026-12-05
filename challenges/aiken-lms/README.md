@@ -81,10 +81,11 @@ Every expectation is checked against an independent Python reference
 (`judge/crosscheck/lms_ref.py`). Two kinds of evidence show that the classes
 catch lazy verifiers: the six wrong programs in `preflight/broken/`, real
 programs run through the real judge, must each fail verify
-(`judge/harness/tests/lms_broken.rs`, and `cb preflight`); and 38 wrong
+(`judge/harness/tests/lms_broken.rs`, and `cb preflight`); and of the 38
 verifiers modelled in Python (`judge/crosscheck/lms_mutants.py`, test
-`every_shortcut_fails_a_case_on_every_seed`) must each fail a case on
-every seed from 1 to 8.
+`every_shortcut_fails_a_case_on_every_seed`), the 37 wrong ones must each
+fail a case on every seed from 1 to 8 (one, `truncated_path`, is not
+wrong: it returns −1 exactly where the contract does).
 
 The RFC 8554 Appendix F vectors (`vectors/`) are L = 2 and use H5 and W8,
 so they are outside the contract and are not verify cases: they check the
@@ -256,7 +257,7 @@ is `open`.
 | `PROMPT.md` | The prompt a participant's coding agent is given | the maker: rewrite the marked paragraphs |
 | `THREAT_MODEL.md` | Answers `cb`'s threat-model questions; preflight checks every one is answered | the maker: rewrite the marked paragraphs |
 | `context.toml` | Why the challenge matters, for the public site | the maker: rewrite all of it |
-| `.gitignore` | `judge/bin/`, `judge/target/` | nobody |
+| `.gitignore` | `judge/bin/`, `judge/target/`, `__pycache__/` | nobody |
 | `setup.sh` | Builds `judge/` once per source hash into a cache and copies `uplc-judge`, `verify`, `bench`, `wrapper-cases` and `cases` into `judge/bin/` | nobody |
 | `verifier/run` | `cb`'s verify command: runs `judge/bin/verify` | nobody |
 | `bench/run` | `cb`'s score command: runs `judge/bin/bench` | nobody |
@@ -325,9 +326,9 @@ is `open`.
    "broken: …"` (see `SUBMITTING.md`), which write its `Challenge:` line, then
    move it from `submissions/<id>.patch` to `preflight/broken/<name>.patch`.
 7. `judge/differential/programs/`, `toy-cases.json` and `sample/`, and the
-   toy's expected results in `run-ci.sh` (all carry the KIT-TOY marker,
-   in square brackets): the
-   programs and cases the Haskell differential runs. The differential runs
+   toy's expected results in `run-ci.sh` (`sample/` and `run-ci.sh` carry
+   the KIT-TOY marker, in square brackets; `programs/` and `toy-cases.json`
+   cannot): the programs and cases the Haskell differential runs. The differential runs
    on the kit's fixed programs and probes in the builder's CI
    (`Ryun1/auto-research-challenge-builder`) and, in a challenge, only if
    that challenge's own workflows run it. It never sees a submission unless
@@ -488,8 +489,8 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 signal, they print the candidate's failure, `judge-died: the judge was
 killed by signal N while running the program`, and exit 1. `verify`, `bench`
 and `uplc-judge` also cap their live heap at 4 GiB
-(`uplc_kit::memory::MEMORY_CAP`; `wrapper-cases` evaluates nothing and has
-none); past the cap they print `memory-limit: the judge went over its memory
+(`uplc_kit::memory::MEMORY_CAP`; `wrapper-cases` and `cases` evaluate
+nothing and have none); past the cap they print `memory-limit: the judge went over its memory
 cap (4 GiB of live heap) running the program` (as verify's `detail`,
 bench's `error`, or `uplc-judge`'s `"refusal": "memory-limit"`) and exit 1.
 See `THREAT_MODEL.md`, "Memory and death".
@@ -593,7 +594,9 @@ that a self-hosted or shared runner keeps between jobs, can be written by
 any job that can write that cache, including one running a fork's pull
 request, and its key is computable from public sources.
 
-Measured on 2026-12-05 on an Apple M2 (8 cores, 16 GiB), macOS 26.6.2,
+These are the UPLC kit's own measurements, of the kit's toy judge, not of
+this challenge's (which adds the LMS generator's crates); this challenge's
+setup has not been measured. Measured on 2026-12-05 on an Apple M2 (8 cores, 16 GiB), macOS 26.6.2,
 `rustc 1.97.1 (8bab26f4f 2026-07-14)`, `/bin/bash` 3.2.57, with
 `/usr/bin/time -l` and an empty `CB_UPLC_CACHE`:
 
