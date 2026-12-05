@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: ignore
   record:
     needs: [plan, score, differential]
-    if: ${{ !cancelled() && needs.plan.outputs.slug != '' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.slug != '' }}
     runs-on: ubuntu-24.04
     environment: results
     timeout-minutes: 15
@@ -129,7 +129,8 @@ jobs:
           SCORE_RESULT: ${{ needs.score.result }}
           DIFFERENTIAL_RESULT: ${{ needs.differential.result }}
   next:
-    needs: record
+    needs: [plan, record]
+    if: ${{ !cancelled() && needs.record.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -146,3 +147,5 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          SLUG: ${{ needs.plan.outputs.slug }}
+          ID: ${{ needs.plan.outputs.id }}

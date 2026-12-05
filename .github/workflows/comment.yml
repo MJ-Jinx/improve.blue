@@ -9,7 +9,7 @@ on:
 permissions: {}
 jobs:
   resolve:
-    if: github.event.workflow_run.event == 'pull_request_target'
+    if: github.event.workflow_run.event == 'pull_request_target' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -19,6 +19,7 @@ jobs:
       pr: ${{ steps.r.outputs.pr }}
       login: ${{ steps.r.outputs.login }}
       login_id: ${{ steps.r.outputs.login_id }}
+      sha: ${{ steps.r.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +72,7 @@ jobs:
           PR: ${{ needs.resolve.outputs.pr }}
           LOGIN: ${{ needs.resolve.outputs.login }}
           LOGIN_ID: ${{ needs.resolve.outputs.login_id }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ needs.resolve.outputs.sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
           GH_TOKEN: ${{ github.token }}

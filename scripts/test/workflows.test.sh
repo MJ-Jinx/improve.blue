@@ -141,7 +141,10 @@ RUNNER_TEMP = '${{ runner.temp }}/'.freeze
 LITERAL_PATH = %r{\A(?!.*(?:\A|/)\.{1,2}(?:/|\z))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/?\z}.freeze
 # In a workflow_run workflow with a deploy-key job: the jobs that carry the guard, and its exact text.
 GUARDS = {
-  'comment.yml' => { 'resolve' => "github.event.workflow_run.event == 'pull_request_target'" }
+  'comment.yml' => {
+    'resolve' => "github.event.workflow_run.event == 'pull_request_target' && " \
+                 "github.event.workflow_run.conclusion != 'cancelled'"
+  }
 }.freeze
 STATUS_FUNCTION = /\b(success|always|cancelled|failure)\s*\(/i.freeze
 # Where `${{ }}` may appear: these keys, and everything beneath them.

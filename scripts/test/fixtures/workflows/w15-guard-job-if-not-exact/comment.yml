@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   resolve:
-    if: github.event.workflow_run.event == 'pull_request_target' && true
+    if: github.event.workflow_run.event == 'pull_request_target' && github.event.workflow_run.conclusion != 'cancelled' && true
     runs-on: ubuntu-24.04
     steps:
       - run: scripts/x.sh
