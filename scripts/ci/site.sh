@@ -32,13 +32,17 @@ cb feed --out site --base-url "$SITE_URL" --at "$(date -u +%FT%TZ)"
 tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/site.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-gh api "repos/$REPO/pulls?state=open&per_page=50" --jq '.[].number' >"$tmp/numbers.txt"
+# Every open pull request, all pages: the oldest waiting ones must not drop off the list.
+gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].number' >"$tmp/numbers.txt"
 echo '[]' >"$tmp/pulls.json"
 while IFS= read -r n; do
   valid "$n" "$RE_NUM" || die "the pulls API returned a number that is not one"
-  gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[].filename' |
-    jq -R -s 'split("\n") | map(select(startswith("challenges/")) | split("/")[1]) | unique' \
-      >"$tmp/touched.json"
+  # The file names stay JSON strings end to end (a name may hold a newline): each page is a JSON
+  # array, and only the second path segment of a challenges/ file that is shaped like a slug is kept
+  # (\A and \z: in jq's regexes `$` also matches before a final newline).
+  gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" |
+    jq -s '[.[][] | .filename | strings | select(startswith("challenges/")) | split("/")[1]
+            | select(test("\\A[a-z0-9][a-z0-9-]*\\z"))] | unique' >"$tmp/touched.json"
   gh api "repos/$REPO/pulls/$n" --jq '{number, title, author: .user.login, created_at, draft}' |
     jq --slurpfile t "$tmp/touched.json" '. + {challenges: $t[0]}' >"$tmp/pull.json"
   jq --slurpfile p "$tmp/pull.json" '. + $p' "$tmp/pulls.json" >"$tmp/pulls.next"

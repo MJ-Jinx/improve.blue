@@ -18,7 +18,9 @@
 #                  (skipped when judge/crosscheck/lms_ref.py does not exist)   crosscheck.json
 #   koios          judge/cost-model/check-koios.sh               koios.json
 # Each step's whole output is also in preflight-out/<step>.log (and in the job log, grouped).
-# A table of the steps and their outcomes goes to $GITHUB_STEP_SUMMARY (stdout off a runner).
+# A table of the steps and their outcomes goes to $GITHUB_STEP_SUMMARY, a row as each step ends
+# (off a runner: preflight-out/summary.md, printed at the end). A failing `cases` in the
+# cross-check is named as such, not as a mismatch.
 #
 # Exit: 0 every step passed (a skipped cross-check counts as passed); 1 any step failed, named
 # in the ::error:: line. Off a Linux x86_64 runner fetch-uplc.sh refuses (exit 3), so run-ci and
@@ -41,6 +43,8 @@ rt=${rt%/}
 uplc=$rt/uplc/uplc-x86_64-linux-ghc96
 OUT=preflight-out
 mkdir -p "$OUT"
+tmpd=$(mktemp -d "$rt/preflight.XXXXXX")
+trap 'rm -rf "$tmpd"' EXIT
 
 seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
 valid "$seed" "$RE_NUM" || die "could not draw a seed"
@@ -78,10 +82,22 @@ s_diff_fresh() {
     "$OUT/differential-fresh.json"
 }
 
+# The report is printed whatever the verdict; a failing `cases` (left of the pipe) is named as
+# such rather than read as lms_ref.py's mismatch.
 s_crosscheck() {
+  local left right
+  set +e
   "$j/bin/cases" --seed 7 --set verify --raw |
     python3 -I "$j/crosscheck/lms_ref.py" --check - >"$OUT/crosscheck.json"
+  left=${PIPESTATUS[0]} right=${PIPESTATUS[1]}
+  set -e
   cat "$OUT/crosscheck.json"
+  if [ "$left" != 0 ]; then
+    echo "cases failed (status $left)"
+    echo "failed: cases failed (status $left)" >"$tmpd/outcome"
+    return "$left"
+  fi
+  return "$right"
 }
 
 s_koios() {
@@ -96,7 +112,7 @@ outcome() {
   case "$1 $2" in
     *' 0') echo passed ;;
     'fetch-uplc 1') echo 'failed: size or sha256 mismatch' ;;
-    'fetch-uplc 3') echo 'refused: not a Linux x86_64 runner' ;;
+    'fetch-uplc 3') echo 'failed: refused (not a Linux x86_64 runner)' ;;
     'run-ci 1' | 'diff-seed-1 1' | 'diff-fresh 1') echo 'failed: disagreement' ;;
     'run-ci 3' | 'diff-seed-1 3' | 'diff-fresh 3') echo 'failed: not run' ;;
     'crosscheck 1') echo 'failed: mismatch' ;;
@@ -107,12 +123,27 @@ outcome() {
   esac
 }
 
-rows=''
+# The summary: $GITHUB_STEP_SUMMARY on a runner; off one, preflight-out/summary.md, printed at
+# the end. Each step's row is appended as soon as the step ends, so a job killed by its timeout
+# still shows the steps that finished.
+summary=${GITHUB_STEP_SUMMARY:-$OUT/summary.md}
+[ -n "${GITHUB_STEP_SUMMARY:-}" ] || : >"$summary"
+{
+  echo "## Preflight: $SLUG"
+  echo
+  echo "| Step | Command | Exit | Outcome |"
+  echo "|---|---|---|---|"
+} >>"$summary"
+# row <step> <command shown> <exit> <outcome>
+row() { printf '| %s | `%s` | %s | %s |\n' "$1" "$2" "$3" "$4" >>"$summary"; }
+
 failed=''
-# step <name> <command shown> <function>: runs the function, logs it, records a table row (a
-# `|` in the command shown is written `\|`, for the Markdown table).
+# step <name> <command shown> <function>: runs the function, logs it, appends its table row (a
+# `|` in the command shown is written `\|`, for the Markdown table). A function that knows
+# better than outcome() writes its outcome to $tmpd/outcome.
 step() {
-  local name=$1 shown=$2 fn=$3 rc
+  local name=$1 shown=$2 fn=$3 rc what
+  : >"$tmpd/outcome"
   echo "::group::$name"
   set +e
   (
@@ -124,8 +155,12 @@ step() {
   echo "::endgroup::"
   echo "-- $name: exit $rc"
   [ "$rc" = 0 ] || failed="$failed $name"
-  rows="$rows| $name | \`$shown\` | $rc | $(outcome "$name" "$rc") |
-"
+  if [ "$rc" != 0 ] && [ -s "$tmpd/outcome" ]; then
+    what=$(head -n 1 "$tmpd/outcome")
+  else
+    what=$(outcome "$name" "$rc")
+  fi
+  row "$name" "$shown" "$rc" "$what"
 }
 
 step cb-preflight "cb preflight $SLUG" s_cb_preflight
@@ -137,24 +172,19 @@ step diff-fresh "differential.sh, seed $seed" s_diff_fresh
 if [ -f "$j/crosscheck/lms_ref.py" ]; then
   step crosscheck "cases --seed 7 --set verify --raw \| lms_ref.py --check -" s_crosscheck
 else
-  rows="$rows| crosscheck | \`lms_ref.py --check\` | - | skipped: no judge/crosscheck/lms_ref.py |
-"
+  row crosscheck 'lms_ref.py --check' - 'skipped: no judge/crosscheck/lms_ref.py'
 fi
 step koios "check-koios.sh" s_koios
 
 {
-  echo "## Preflight: $SLUG"
-  echo
-  echo "| Step | Command | Exit | Outcome |"
-  echo "|---|---|---|---|"
-  printf '%s' "$rows"
   echo
   if [ -n "$failed" ]; then
     echo "Failed:$failed. Each step's output is in the \`preflight\` artifact."
   else
     echo "Every step passed."
   fi
-} >>"${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+} >>"$summary"
+[ -n "${GITHUB_STEP_SUMMARY:-}" ] || cat "$summary"
 
 [ -z "$failed" ] || die "preflight $SLUG: failed:$failed"
 note "preflight $SLUG: every step passed"
