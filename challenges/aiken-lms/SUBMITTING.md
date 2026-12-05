@@ -134,8 +134,12 @@ refused if it is over 262,144 bytes, if it touches anything but
 
 Commit only `challenges/aiken-lms/submissions/$ID.patch` and open a PR that
 adds exactly that one file. CI verifies and scores it and comments
-the result: that score is a claim. After the patch lands, `cb` scores it
-twice more, each time with a fresh seed, and those runs decide the record.
+the result on the PR: that score is a claim. If its status is `valid`, the
+patch lands on `main` (committed with you as its author, whether or not it
+beats the record) and the PR is closed, not merged; otherwise the PR stays
+open, and pushing again runs it again. After the patch lands, the Accept
+workflow scores it twice more, each time with a fresh seed, and runs the
+Haskell differential on it; those decide the record.
 
 Every patch applies to the frozen baseline: a patch built on another
 submission (`--from`) carries that submission's changes too, and

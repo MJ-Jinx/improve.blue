@@ -184,13 +184,13 @@ the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes 
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check
-that at run time. The Haskell differential, which runs the node's own
-evaluator, runs on the kit's fixed programs and probes in the builder's CI
-(`Ryun1/auto-research-challenge-builder`). This repository's Accept
-workflow is to run it on every candidate before it can be recorded, from its
-CI scripts (`scripts/ci/accept-differential.sh`), which are not yet in this
-repository: until then it never sees your program. Keep inside those bounds
-yourself.
+that at run time. The Haskell differential runs the node's own evaluator
+(Haskell `uplc` 1.65.0.0). After a patch lands, this repository's Accept
+workflow runs it on the program (`scripts/ci/accept-differential.sh`) with
+the verify, workload and wrapper cases of a fresh seed, before the verdict:
+if it does not run, or disagrees with the judge on any case, the patch is
+not promoted. It does not run before the patch lands, so the score on the
+pull request has not been through it. Keep inside those bounds yourself.
 
 The judge also caps its own memory at 4 GiB and is stopped by time limits.
 Its evaluator copies constructor values where the node shares them, so a
