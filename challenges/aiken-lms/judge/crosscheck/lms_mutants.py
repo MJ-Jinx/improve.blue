@@ -30,6 +30,8 @@ MUTANTS = [
     "low_Nspk", "low_q", "low_sig_ots", "low_sig_lms", "low_L", "low_pk_lms", "low_pk_ots",
     "ignore_pk_ots", "ignore_pk_lms", "ignore_L", "ignore_Nspk", "ignore_sig_lms", "ignore_sig_ots",
     "ots_types_match", "lms_types_match", "nspk_plus_one_is_L",
+    "agreed_unknown_code_defaults_to_contract", "agreed_code_blacklist",
+    "nspk_plus_one_is_L_except_2",
     "trailing_sig", "truncated_path", "trailing_pk", "ignore_pk_len",
     "skip_last_chain", "skip_checksum", "skip_chain_33",
     "ignore_msg", "ignore_C", "ignore_I",
@@ -69,6 +71,25 @@ def verify(pk, msg, sig, f, memo):
         f = f | {"ignore_pk_lms", "ignore_sig_lms"}
         if len(pk) >= 8 and len(sig) >= O_LMS + 4 and pk[4:8] != sig[O_LMS:O_LMS + 4]:
             return -1
+    # Both sides must agree, and the codes RFC 8554 gives other SHA-256 N32 /
+    # M32 parameter sets are refused; any other agreed code is run as the
+    # contract's. `defaults`: a table lookup whose else branch is W4/H10 (code
+    # 0, reserved, is refused); `blacklist`: only the RFC's other codes are.
+    for name, reserved in (("agreed_unknown_code_defaults_to_contract", {0}),
+                           ("agreed_code_blacklist", set())):
+        if name in f and len(pk) >= 12 and len(sig) >= O_LMS + 4:
+            f = f | {"ignore_pk_ots", "ignore_sig_ots", "ignore_pk_lms", "ignore_sig_lms"}
+            ots, lms = u32(pk[8:12]), u32(pk[4:8])
+            if pk[8:12] != sig[8:12] or pk[4:8] != sig[O_LMS:O_LMS + 4]:
+                return -1
+            if ots in {1, 2, 4} | reserved or lms in {5, 7, 8, 9} | reserved:
+                return -1
+    if "nspk_plus_one_is_L_except_2" in f:
+        f = f | {"ignore_L", "ignore_Nspk"}
+        if len(pk) >= 4 and len(sig) >= 4:
+            L = u32(pk[0:4])
+            if u32(sig[0:4]) + 1 != L or L == 2:
+                return -1
     if "nspk_plus_one_is_L" in f:
         f = f | {"ignore_L", "ignore_Nspk"}
         if len(pk) >= 4 and len(sig) >= 4 and u32(sig[0:4]) + 1 != u32(pk[0:4]):

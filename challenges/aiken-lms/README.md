@@ -46,14 +46,14 @@ prints when given an unknown class): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_S
 signature returns q; anything that is not a valid RFC 8554 signature of the
 message under the key returns -1 (an evaluation error only in shape); a
 signature valid under another RFC 8554 parameter set is outside the
-contract, untested (the RFC 8554 Appendix F vectors are self-tests of the
-judge, not verify cases)`.
+contract, untested, either answer accepted (the RFC 8554 Appendix F vectors
+are self-tests of the judge, not verify cases)`.
 
 ### The cases
 
 `judge/harness/src/iface.rs` builds every case from `CB_SEED` with one
-ChaCha20 stream and a fresh HSS key (keys and signatures by `hbs-lms`,
-`judge/harness/src/lms.rs`). Verify runs 203 cases in these classes,
+ChaCha20 stream (and a second, separate one for five `range` cases) and a fresh HSS key (keys and signatures by `hbs-lms`,
+`judge/harness/src/lms.rs`). Verify runs 217 cases in these classes,
 in this order:
 
 | Class | Cases | Expect | What |
@@ -61,7 +61,7 @@ in this order:
 | `salted` | 16 | q | valid signatures at random leaves (not 0, 1, 1022 or 1023), each on its own message |
 | `index` | 7 | q | valid signatures at leaves 0, 1, 1022, 1023 and one more random leaf, then one on an empty message and one on a 4,096-byte message |
 | `header` | 21 | −1 | each of the 3 high bytes of the 7 four-byte header fields (signature: Nspk, q, LM-OTS type, LMS type; key: L, LMS type, LM-OTS type) made non-zero |
-| `range` | 16 | −1 | q = 1024 and 2^32 − 1; another defined typecode (W8 and H15 in the signature, W8 and H5 in the key) and the unassigned 0xFF for each of the four typecodes; L = 2; Nspk = 1; then four that change the key and the signature together, consistently (both LM-OTS types W8; both LMS types H5; both 7; key L = 2 with signature Nspk = 1), so that the typecodes agree but do not match the bytes that follow |
+| `range` | 30 | −1 | q = 1024 and 2^32 − 1; another defined typecode (W8 and H15 in the signature, W8 and H5 in the key) and the unassigned 0xFF for each of the four typecodes; L = 2; Nspk = 1; then eighteen that change the key and the signature together, consistently (both LM-OTS types W8; both LMS types H5; both 7; key L = 2 with signature Nspk = 1; and fourteen more, see `iface::range_cases`), so that the typecodes agree but do not match the bytes that follow |
 | `shape` | 8 | −1 or an evaluation error | a signature truncated, extended or empty; a key truncated, extended (by a zero or another byte), empty or only its first 4 bytes |
 | `mutation` | 87 | −1 | one bit flipped in each region of a valid case: every header field, C, each of the 67 chain values, each of the 10 path nodes, the message, and the key's L, typecodes and identifier I |
 | `trap` | 48 | −1 | one byte of the key's root (32) or identifier (16) changed |
@@ -75,7 +75,7 @@ Every expectation is checked against an independent Python reference
 (`judge/crosscheck/lms_ref.py`). Two kinds of evidence show that the classes
 catch lazy verifiers: the six wrong programs in `preflight/broken/`, real
 programs run through the real judge, must each fail verify
-(`judge/harness/tests/lms_broken.rs`, and `cb preflight`); and 32 wrong
+(`judge/harness/tests/lms_broken.rs`, and `cb preflight`); and 38 wrong
 verifiers modelled in Python (`judge/crosscheck/lms_mutants.py`, test
 `every_shortcut_fails_a_case_on_every_seed`) must each fail a case on
 every seed from 1 to 8.
@@ -184,7 +184,7 @@ changes only `program.flat.hex` and `src/`.
 | `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return, and the wrapper's cases (`wrapper_cases`) | the maker |
 | `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee` (the aiken-lms stateful lock) <!-- task-5 --> | the maker: replace or delete |
 | `judge/harness/tests/lms_gen.rs`, `lms_iface.rs`, `lms_broken.rs` | The adapter's tests: the generator, the cases and their cross-check, the broken patches | the maker |
-| `judge/crosscheck/` | The independent Python reference every expectation is checked against (`lms_ref.py`) and the 32 modelled wrong verifiers the classes must catch (`lms_mutants.py`), standard library only | the maker |
+| `judge/crosscheck/` | The independent Python reference every expectation is checked against (`lms_ref.py`) and the 38 modelled wrong verifiers the classes must catch (`lms_mutants.py`), standard library only | the maker |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
 | `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `toy-cases.json`, `programs/`, `probes/` | the maker: `toy-cases.json` and `programs/` |
@@ -310,7 +310,7 @@ last, in a third phase with its own limit of 60 s + 0.8 s per wrapper case;
 a trip there gives `fidelity_wrapper_fee: null` with `time limit exceeded at
 wrapper case <i>`, still exit 0 with the score.
 
-For aiken-lms, verify's limit is 222.4 s (203 cases), each
+For aiken-lms, verify's limit is 233.6 s (217 cases), each
 program's bench limit 111.2 s (64 cases) and the wrapper's 63.2 s (4 cases).
 
 `cb` stops any verify or score run after 3,600 s and counts it as an
@@ -366,7 +366,7 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 | Entry point | Output |
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
-| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (aiken-lms: `"203 cases passed: salted 16, index 7, header 21, range 16, shape 8, mutation 87, trap 48"`, 203). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
+| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (aiken-lms: `"217 cases passed: salted 16, index 7, header 21, range 30, shape 8, mutation 87, trap 48"`, 217). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
 | `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx", "fidelity_wrapper_fee", "fidelity_wrapper_exec_fee"[, "fidelity_wrapper_error"]}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |

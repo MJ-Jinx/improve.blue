@@ -45,7 +45,7 @@ use uplc_kit::watchdog::TimeLimits;
 /// whose honest cases take longer than a transaction-sized case raises
 /// `per_case` (and `case`) here.
 ///
-/// For aiken-lms: verify (203 cases) has 60 + 203 × 0.8 = 222.4 s, and each
+/// For aiken-lms: verify (217 cases) has 60 + 217 × 0.8 = 233.6 s, and each
 /// bench phase (64 cases) 60 + 64 × 0.8 = 111.2 s.
 ///
 /// The judge's own time-limit message wins over `cb`'s one-hour timeout on a
@@ -59,19 +59,42 @@ pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 pub const CONTRACT: &str = "a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4 \
 signature returns q; anything that is not a valid RFC 8554 signature of the message under \
 the key returns -1 (an evaluation error only in shape); a signature valid under another \
-RFC 8554 parameter set is outside the contract, untested (the RFC 8554 Appendix F vectors \
+RFC 8554 parameter set is outside the contract, untested, either answer accepted (the RFC 8554 Appendix F vectors \
 are self-tests of the judge, not verify cases)";
 
 /// Mixed into the seed of the verify cases ("VERIFY").
 const VERIFY_SALT: u64 = 0x5645_5249_4659;
 
-/// The verify classes, in order, with their counts (203 cases): the valid
+/// Mixed into the seed of the separate stream the agreed-typecode `range`
+/// cases draw from ("AGREED"): never the main stream, so adding them left
+/// every other case unchanged (Ruling B27).
+const AGREED_SALT: u64 = 0x4147_5245_4544;
+
+/// LM-OTS typecodes the agreed cases never draw: the contract's (3), the
+/// other RFC 8554 SHA-256 N32 ones (1, 2, 4) and the fixed agreed values.
+const OTS_NOT_DRAWN: [u32; 8] = [1, 2, 3, 4, UNASSIGNED, 0, SHAKE_N32_W4, 0x0100_0003];
+
+/// LMS typecodes the agreed cases never draw: the contract's (6), the other
+/// RFC 8554 SHA-256 M32 ones (5, 7, 8, 9) and the fixed agreed values.
+const LMS_NOT_DRAWN: [u32; 9] = [5, 6, 7, 8, 9, UNASSIGNED, 0, SHAKE_M32_H10, 0x0100_0006];
+
+/// `LMOTS_SHAKE_N32_W4` and `LMS_SHAKE_M32_H10` (NIST SP 800-208, IANA "LMS
+/// signature" registry): the parameter sets with exactly the contract's
+/// lengths but another hash. Unconfirmed: from memory (the registry assigns
+/// LM-OTS 0x05..0x08 to SHA-256/192 N24, 0x09..0x0C to SHAKE N32, and LMS
+/// 0x0A..0x0E to SHA-256/192 M24, 0x0F..0x13 to SHAKE M32); no local copy of
+/// SP 800-208 or the registry was available, and hbs-lms does not list
+/// them. The cases are valid rejection cases whatever these codes name.
+const SHAKE_N32_W4: u32 = 0x0B;
+const SHAKE_M32_H10: u32 = 0x10;
+
+/// The verify classes, in order, with their counts (217 cases): the valid
 /// classes, then the fixed rejection classes, then the seed-drawn ones.
 pub const CLASSES: [(&str, usize); 7] = [
     ("salted", 16),
     ("index", 7),
     ("header", 21),
-    ("range", 16),
+    ("range", 30),
     ("shape", 8),
     ("mutation", 87),
     ("trap", 48),
@@ -243,12 +266,34 @@ fn changed(
     (p, m, s)
 }
 
-/// The sixteen `range` cases on `s0` (no draws), each → -1: one u32 field
-/// set to a value outside the contract, on an otherwise valid signature;
-/// then (appended last, Ruling B25) the key and the signature relabelled
-/// consistently, so a verifier that only checks that the signature's
-/// typecodes equal the key's, or that Nspk + 1 = L, accepts them.
-fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
+/// `rng.next_u32()` until it is not in `not`: rejection sampling.
+fn draw_except(rng: &mut ChaCha20Rng, not: &[u32]) -> u32 {
+    loop {
+        let v = rng.next_u32();
+        if !not.contains(&v) {
+            return v;
+        }
+    }
+}
+
+/// The thirty `range` cases on `s0`, each → -1 (no draws from the main
+/// stream):
+/// - `range.0..11`: one u32 field set to a value outside the contract, on
+///   an otherwise valid signature;
+/// - `range.12..15` (Ruling B25): the key and the signature relabelled
+///   alike, so a verifier that only checks that the signature's typecodes
+///   equal the key's, or that Nspk + 1 = L, accepts them;
+/// - `range.16..29` (Ruling B27): more codes agreed on both sides, so that
+///   no verifier can pass by enumerating the codes it rejects or by
+///   defaulting an unknown code to the contract's: fixed OTS and LMS codes
+///   0xFF, 0, the SHAKE codes of the contract's lengths, the contract's code
+///   with a high byte set; then two OTS and two LMS codes and one level
+///   count k drawn from a separate stream, `ChaCha20Rng::seed_from_u64(seed
+///   ^ AGREED_SALT)`, in this order: OTS a, OTS b (each `draw_except`
+///   `OTS_NOT_DRAWN` and the other), LMS a, LMS b (likewise with
+///   `LMS_NOT_DRAWN`), k = 4 + `next_u32() % 5`; then L = 3 with Nspk = 2
+///   and L = k with Nspk = k − 1.
+fn range_cases(pk: &[u8], s0: &Signed, seed: u64) -> Vec<LmsCase> {
     let (m0, sig0) = (&s0.msg, &s0.sig);
     let sig_with = |at: usize, v: u32| {
         let mut s = sig0.clone();
@@ -270,7 +315,7 @@ fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
         }
         LmsCase::invalid("range", "", &p, m0, &s)
     };
-    [
+    let mut out = [
         // q = 2^h, the first leaf the tree does not have; and the largest u32.
         ("q_ge_2h", sig_with(sig_off::Q, 1024)),
         ("q_max", sig_with(sig_off::Q, u32::MAX)),
@@ -306,7 +351,34 @@ fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
         what: what.into(),
         ..c
     })
-    .collect()
+    .collect::<Vec<_>>();
+    let mut agreed = ChaCha20Rng::seed_from_u64(seed ^ AGREED_SALT);
+    let ots_a = draw_except(&mut agreed, &OTS_NOT_DRAWN);
+    let ots_b = draw_except(&mut agreed, &[&OTS_NOT_DRAWN[..], &[ots_a]].concat());
+    let lms_a = draw_except(&mut agreed, &LMS_NOT_DRAWN);
+    let lms_b = draw_except(&mut agreed, &[&LMS_NOT_DRAWN[..], &[lms_a]].concat());
+    let k = 4 + agreed.next_u32() % 5;
+    let ots = |v: u32| both(&[(pk_off::OTS, v)], &[(sig_off::OTS, v)]);
+    let lms = |v: u32| both(&[(pk_off::LMS, v)], &[(sig_off::LMS, v)]);
+    let levels = |l: u32| both(&[(pk_off::L, l)], &[(sig_off::NSPK, l - 1)]);
+    let more = [
+        ("both_ots_unassigned".to_string(), ots(UNASSIGNED)),
+        ("both_lms_unassigned".to_string(), lms(UNASSIGNED)),
+        ("both_ots_0".to_string(), ots(0)),
+        ("both_lms_0".to_string(), lms(0)),
+        ("both_ots_shake_w4".to_string(), ots(SHAKE_N32_W4)),
+        ("both_lms_shake_h10".to_string(), lms(SHAKE_M32_H10)),
+        ("both_ots_high_3".to_string(), ots(0x0100_0003)),
+        ("both_lms_high_6".to_string(), lms(0x0100_0006)),
+        (format!("both_ots_{ots_a:#x}"), ots(ots_a)),
+        (format!("both_ots_{ots_b:#x}"), ots(ots_b)),
+        (format!("both_lms_{lms_a:#x}"), lms(lms_a)),
+        (format!("both_lms_{lms_b:#x}"), lms(lms_b)),
+        ("L3_Nspk2".to_string(), levels(3)),
+        (format!("L{k}_Nspk{}", k - 1), levels(k)),
+    ];
+    out.extend(more.into_iter().map(|(what, c)| LmsCase { what, ..c }));
+    out
 }
 
 /// The eight `shape` cases on `s0`: a signature or key of the wrong length,
@@ -353,11 +425,12 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 ///    byte 2, to `4 + rng.next_u32() % 252`, so that q ≥ 1024) → -1
 ///    (21 cases). Every byte of every header is thus covered: the low byte
 ///    by `range` below, the high bytes here.
-/// 4. `range` (no draws): q = 1024 and q = 2^32 − 1; typecodes RFC 8554
+/// 4. `range` (no draws from this stream): q = 1024 and q = 2^32 − 1; typecodes RFC 8554
 ///    defines but this contract excludes (signature W8 and H15, key W8 and
 ///    H5) and unassigned ones (0xFF) on each side; key L = 2; signature
 ///    Nspk = 1; then both sides relabelled alike (OTS W8, LMS H5, LMS H15,
-///    L = 2 with Nspk = 1) → -1 (16 cases).
+///    L = 2 with Nspk = 1); then more agreed codes and level counts, some
+///    drawn from a separate stream (see `range_cases`) → -1 (30 cases).
 /// 5. `shape`: the signature truncated by one byte, extended by a zero
 ///    byte, empty; the key truncated by one byte, extended by a zero byte,
 ///    extended by `nonzero`, empty, its first 4 bytes only → -1 or an
@@ -377,8 +450,9 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 /// differs. Where no collision happens no extra draw is made.
 ///
 /// The cases Ruling B25 added sit at the ends of their classes (`index.5`,
-/// `index.6`, `range.12..15`) and draw nothing, so every earlier case keeps
-/// its label and bytes (a test pins both digests).
+/// `index.6`, `range.12..15`) and draw nothing, and those Ruling B27 added
+/// (`range.16..29`) draw only from their own stream, so every earlier case
+/// keeps its label and bytes (a test pins the digests).
 pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
     verify_lms_traced(seed).0
 }
@@ -386,7 +460,7 @@ pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
 /// [`verify_lms`], and the mutations and traps that had to redraw (by
 /// class and region), for the tests.
 pub fn verify_lms_traced(seed: u64) -> (Vec<LmsCase>, Vec<String>) {
-    let mut out = Vec::with_capacity(203);
+    let mut out = Vec::with_capacity(217);
     let mut redrawn = Vec::new();
     let mut rng = ChaCha20Rng::seed_from_u64(seed ^ VERIFY_SALT);
 
@@ -441,7 +515,7 @@ pub fn verify_lms_traced(seed: u64) -> (Vec<LmsCase>, Vec<String>) {
     }
 
     // 4. range
-    out.extend(range_cases(&pk, s0));
+    out.extend(range_cases(&pk, s0, seed));
 
     // 5. shape
     let extra = nonzero(&mut rng);
@@ -514,8 +588,8 @@ pub fn workload_lms(seed: u64) -> Vec<LmsCase> {
         .collect()
 }
 
-/// Class order and counts: salted 16, index 7, header 21, range 16, shape 8,
-/// mutation 87, trap 48 (203). RNG: ChaCha20Rng::seed_from_u64(seed ^
+/// Class order and counts: salted 16, index 7, header 21, range 30, shape 8,
+/// mutation 87, trap 48 (217). RNG: ChaCha20Rng::seed_from_u64(seed ^
 /// 0x5645_5249_4659), drawn as [`verify_lms`] says.
 pub fn verify_cases(seed: u64) -> Vec<Case> {
     verify_lms(seed).iter().map(LmsCase::to_case).collect()

@@ -26,15 +26,15 @@ const BASE: &[u8] = include_bytes!("../../../baseline/program.flat.hex");
 const REFERENCE: &[u8] = include_bytes!("../../../reference/program.flat.hex");
 const CASES: &str = env!("CARGO_BIN_EXE_cases");
 
-/// Where each class starts in a verify set (203 cases).
+/// Where each class starts in a verify set (217 cases).
 const SALTED: usize = 0;
 const INDEX: usize = 16;
 const HEADER: usize = 23;
 const RANGE: usize = 44;
-const SHAPE: usize = 60;
-const MUTATION: usize = 68;
-const TRAP: usize = 155;
-const N: usize = 203;
+const SHAPE: usize = 74;
+const MUTATION: usize = 82;
+const TRAP: usize = 169;
+const N: usize = 217;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -99,7 +99,7 @@ fn verify_cases_have_seven_classes_in_order() {
         ("salted", 16),
         ("index", 7),
         ("header", 21),
-        ("range", 16),
+        ("range", 30),
         ("shape", 8),
         ("mutation", 87),
         ("trap", 48),
@@ -166,7 +166,21 @@ fn verify_cases_have_seven_classes_in_order() {
             "both_ots_w8",
             "both_lms_h5",
             "both_lms_h15",
-            "L2_Nspk1"
+            "L2_Nspk1",
+            "both_ots_unassigned",
+            "both_lms_unassigned",
+            "both_ots_0",
+            "both_lms_0",
+            "both_ots_shake_w4",
+            "both_lms_shake_h10",
+            "both_ots_high_3",
+            "both_lms_high_6",
+            "both_ots_0xc5fae18c",
+            "both_ots_0xcd4b1c3e",
+            "both_lms_0x12a85ea8",
+            "both_lms_0xe43ed629",
+            "L3_Nspk2",
+            "L6_Nspk5"
         ]
     );
     assert_eq!(
@@ -340,7 +354,7 @@ fn no_repeated_case_over_256_seeds() {
 }
 
 /// The cases Ruling B25 appended (`index.5`, `index.6`, `range.12..15`).
-fn appended(label: &str) -> bool {
+fn appended_b25(label: &str) -> bool {
     [
         "index[5]",
         "index[6]",
@@ -350,6 +364,11 @@ fn appended(label: &str) -> bool {
         "range[15]",
     ]
     .contains(&label)
+}
+
+/// The cases Ruling B27 appended (`range.16..29`).
+fn appended_b27(label: &str) -> bool {
+    (16..30).any(|i| label == format!("range[{i}]"))
 }
 
 /// sha256 over a seed's verify cases, in order (all of them, or only those
@@ -384,6 +403,23 @@ fn case_set_sha256(seed: u64, keep: impl Fn(&str) -> bool) -> String {
 const PINS: [(u64, &str); 3] = [
     (
         1,
+        "d7021ee6ce3336410e1b131f401b964d888a1cb1c39516501ab12178e53a2989",
+    ),
+    (
+        7,
+        "425bf78164a1aa545722e08862eee7d08abca01711fc4eb5dddd9f0ffd279b8b",
+    ),
+    (
+        1000,
+        "5b074bacde58200fa2e705c6ffd7923b4ddfeda467d3f5a70ec0f7c7d9fb7a84",
+    ),
+];
+
+/// The same digest over every case but those Ruling B27 appended: the pins
+/// of the 203-case set before B27 (commit 02bb6ea).
+const PINS_BEFORE_B27: [(u64, &str); 3] = [
+    (
+        1,
         "84d2fab938593f6f824d3807f15da6dd401d34ab4dc12b2b64af4ef6b700dbc7",
     ),
     (
@@ -396,9 +432,9 @@ const PINS: [(u64, &str); 3] = [
     ),
 ];
 
-/// The same digest over every case but those Ruling B25 appended: the pins
-/// of the 197-case set before B25 (commit 04f666f). Every earlier case
-/// keeps its label and its (pk, msg, sig, expect) bytes.
+/// The same digest over every case but those Rulings B25 and B27 appended:
+/// the pins of the 197-case set before B25 (commit 04f666f). Every earlier
+/// case keeps its label and its (pk, msg, sig, expect) bytes.
 const PINS_BEFORE_B25: [(u64, &str); 3] = [
     (
         1,
@@ -419,11 +455,18 @@ fn the_case_sets_of_seeds_1_7_1000_are_pinned() {
     for (seed, want) in PINS {
         assert_eq!(case_set_sha256(seed, |_| true), want, "seed {seed}");
     }
+    for (seed, want) in PINS_BEFORE_B27 {
+        assert_eq!(
+            case_set_sha256(seed, |l| !appended_b27(l)),
+            want,
+            "seed {seed}: a case before B27 changed"
+        );
+    }
     for (seed, want) in PINS_BEFORE_B25 {
         assert_eq!(
-            case_set_sha256(seed, |l| !appended(l)),
+            case_set_sha256(seed, |l| !appended_b25(l) && !appended_b27(l)),
             want,
-            "seed {seed}: an existing case changed"
+            "seed {seed}: a case before B25 changed"
         );
     }
 }
@@ -506,6 +549,45 @@ fn every_case_is_what_its_class_says() {
             }
         }
         assert_eq!(lax, HBS_LMS_LAX, "seed {seed}");
+        // The agreed cases (Ruling B27): both sides carry the same code, and
+        // the drawn codes avoid the contract's, the RFC's other SHA-256 ones
+        // and the fixed ones, and differ from each other.
+        let agreed = &cs[RANGE + 16..RANGE + 30];
+        let be = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        let ots: Vec<u32> = agreed[..12]
+            .iter()
+            .filter(|c| c.pk[8..12] != s0.pk[8..12])
+            .map(|c| {
+                assert_eq!(be(&c.pk, 8), be(&c.sig, 8));
+                be(&c.pk, 8)
+            })
+            .collect();
+        let lms: Vec<u32> = agreed[..12]
+            .iter()
+            .filter(|c| c.pk[4..8] != s0.pk[4..8])
+            .map(|c| {
+                assert_eq!(be(&c.pk, 4), be(&c.sig, 2188));
+                be(&c.pk, 4)
+            })
+            .collect();
+        assert_eq!(ots[..4], [0xFF, 0, 0x0B, 0x0100_0003]);
+        assert_eq!(lms[..4], [0xFF, 0, 0x10, 0x0100_0006]);
+        assert_eq!((ots.len(), lms.len()), (6, 6));
+        for (codes, other) in [(&ots, &[1u32, 2, 3, 4][..]), (&lms, &[5, 6, 7, 8, 9])] {
+            let drawn = &codes[4..];
+            assert!(drawn[0] != drawn[1], "seed {seed}");
+            assert!(
+                drawn
+                    .iter()
+                    .all(|v| !other.contains(v) && !codes[..4].contains(v)),
+                "seed {seed}: {drawn:?}"
+            );
+        }
+        for (c, l) in agreed[12..].iter().zip([Some(3), None]) {
+            let (big_l, nspk) = (be(&c.pk, 0), be(&c.sig, 0));
+            assert_eq!(nspk + 1, big_l, "seed {seed}");
+            assert!(l.map_or((4..=8).contains(&big_l), |l| big_l == l));
+        }
         // The mutations reach every field of the key but the root (the
         // traps cover the root): L, both typecodes and I.
         let pk_regions: Vec<&str> = cs[MUTATION..TRAP]
@@ -666,7 +748,7 @@ fn the_python_reference_agrees_with_every_case() {
 }
 
 /// Every mutant `lms_mutants.py` runs (its `MUTANTS`), compared exactly.
-const MUTANTS: [&str; 35] = [
+const MUTANTS: [&str; 38] = [
     "skip_root",
     "root_prefix8",
     "root_but_last",
@@ -689,6 +771,9 @@ const MUTANTS: [&str; 35] = [
     "ots_types_match",
     "lms_types_match",
     "nspk_plus_one_is_L",
+    "agreed_unknown_code_defaults_to_contract",
+    "agreed_code_blacklist",
+    "nspk_plus_one_is_L_except_2",
     "trailing_sig",
     "truncated_path",
     "trailing_pk",
@@ -788,7 +873,7 @@ fn the_baseline_passes_every_class() {
         let v = verify(BASE, &iface::verify_cases(seed), &mainnet().unwrap());
         assert_eq!(
             v["detail"],
-            "203 cases passed: salted 16, index 7, header 21, range 16, shape 8, mutation 87, trap 48",
+            "217 cases passed: salted 16, index 7, header 21, range 30, shape 8, mutation 87, trap 48",
             "{v}"
         );
     }
@@ -913,7 +998,7 @@ fn the_limits_follow_the_number_of_cases() {
     let near = |(c, t): (f64, f64), want: (f64, f64)| {
         assert!(c == want.0 && (t - want.1).abs() < 1e-9, "{c} {t}")
     };
-    near(secs(v), (90.0, 222.4));
+    near(secs(v), (90.0, 233.6));
     near(secs(b), (90.0, 111.2));
     assert!(secs(v).1 < 3_600.0 && 2.0 * secs(b).1 < 3_600.0);
 }

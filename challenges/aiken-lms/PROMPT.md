@@ -124,7 +124,7 @@ the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes 
   16,384 deep.
 - At run time: more than 100,000,000,000 cpu or 165,000,000 mem in one case,
   or more than 90 s of wall time in one case. A verify run may take at most
-  60 s + 0.8 s per case (203 cases, 222.4 s), and when
+  60 s + 0.8 s per case (217 cases, 233.6 s), and when
   scoring, your program gets its own 60 s + 0.8 s per workload case (64
   cases, 111.2 s).
 - Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`

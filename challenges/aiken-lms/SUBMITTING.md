@@ -121,7 +121,7 @@ deep, or has bytes after the program. Each refusal names its code.
 
 Each case runs with a budget of 100,000,000,000 cpu and 165,000,000 mem, and
 at most 90 s of wall time. A verify run may take at most 60 s plus 0.8 s
-per case (203 cases, 222.4 s), and when scoring, your program
+per case (217 cases, 233.6 s), and when scoring, your program
 gets its own 60 s plus 0.8 s for each of the 64 workload cases, 111.2 s (the
 reference is timed separately). Running out of any of these fails the
 submission. The baseline uses about a third of these budgets' mainnet
