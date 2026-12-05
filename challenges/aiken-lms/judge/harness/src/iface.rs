@@ -18,6 +18,7 @@ use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};
+use std::collections::HashSet;
 use uplc_kit::data;
 use uplc_kit::watchdog::TimeLimits;
 
@@ -156,6 +157,57 @@ fn put_u32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_be_bytes());
 }
 
+/// How many times a mutation or trap redraws before giving up (never
+/// reached: see `verify_lms`).
+const MAX_REDRAWS: usize = 64;
+
+/// The nine `range` cases on `s0` (no draws): six → -1, then `truncated`,
+/// `extended` and `empty_sig` → -1 or an error.
+fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
+    let (m0, sig0) = (&s0.msg, &s0.sig);
+    let with_sig = |at: usize, v: u32| {
+        let mut s = sig0.clone();
+        put_u32(&mut s, at, v);
+        s
+    };
+    let with_pk = |at: usize, v: u32| {
+        let mut p = pk.to_vec();
+        put_u32(&mut p, at, v);
+        p
+    };
+    let mut out = Vec::with_capacity(9);
+    for (what, p, s) in [
+        ("q_ge_2h", pk.to_vec(), with_sig(sig_off::Q, 1024)),
+        ("unknown_ots", pk.to_vec(), with_sig(sig_off::OTS, 9)),
+        ("unknown_lms", pk.to_vec(), with_sig(sig_off::LMS, 7)),
+        (
+            "lms_type_mismatch_key",
+            with_pk(pk_off::LMS, 5),
+            sig0.clone(),
+        ),
+        ("L_mismatch", with_pk(pk_off::L, 2), sig0.clone()),
+        ("Nspk_mismatch", pk.to_vec(), with_sig(sig_off::NSPK, 1)),
+    ] {
+        out.push(LmsCase::invalid("range", what, &p, m0, &s));
+    }
+    // `extended` expects -1 or an error as RFC 8554 requires (a signature of
+    // the wrong length is invalid), and the independent reference and the
+    // baseline both reject it. hbs-lms, the generator library, is laxer
+    // here (it ignores trailing bytes and accepts it): it is not the oracle.
+    let extended = [sig0.as_slice(), &[0]].concat();
+    for (what, s) in [
+        ("truncated", &sig0[..lms::SIG_LEN - 1]),
+        ("extended", extended.as_slice()),
+        ("empty_sig", &[][..]),
+    ] {
+        out.push(LmsCase {
+            expect: Expect::IntOrError(BigInt::from(-1)),
+            ..LmsCase::invalid("range", what, pk, m0, s)
+        });
+    }
+    out
+}
+
 /// The verify cases as byte strings, constructed in this order:
 /// 1. `rfc`: TC1 → 170, TC2 → 100.
 /// 2. `Key::generate(&mut rng)`, then `shuffled_leaves(&mut rng)` without
@@ -163,8 +215,10 @@ fn put_u32(b: &mut [u8], at: usize, v: u32) {
 ///    the i-th remaining leaf and expects q (16 cases).
 /// 3. `mutation` (on `salted[0]`): per region, in order, a byte (`pick`)
 ///    then a mask (`bit`); the byte is xored with the mask → -1 (83 cases).
+///    A mutation equal to an earlier case or to a range case draws again.
 /// 4. `trap` (on `salted[0]`'s pk): `root0..31` (pk[28+i]), then `I0..15`
-///    (pk[12+i]), each xored with `nonzero` → -1 (48 cases).
+///    (pk[12+i]), each xored with `nonzero` → -1 (48 cases). A trap equal
+///    to an earlier case or to a range case draws its mask again.
 /// 5. `range` (on `salted[0]`, no draws): six → -1, then `truncated`,
 ///    `extended`, `empty_sig` → -1 or an error (9 cases).
 /// 6. `index`: leaves 0, 1, 1022, 1023 and the next remaining leaf, each
@@ -198,69 +252,66 @@ pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
     let pk = key.pk.clone();
     out.extend(salted.iter().map(|s| LmsCase::valid("salted", &pk, s)));
 
-    // 3. mutation
+    // The range cases take no draws; they are built first so that a
+    // mutation or trap that happens to equal one (or any earlier case) can
+    // be redrawn. They are still listed after the traps.
     let s0 = &salted[0];
+    let range = range_cases(&pk, s0);
+
+    // No two cases of one seed may be identical (Ruling B23): by chance a
+    // mutation can equal a range case (lms_type bit 0 turns 6 into 7, which
+    // is `unknown_lms`) and a trap can equal the I_in_pk mutation. Such a
+    // case redraws its random choice from the same stream until it differs.
+    // Where no collision happens no extra draw is made, so those seeds give
+    // exactly the cases of the plan's construction. A one-bit or one-byte
+    // change has at least 32 alternatives in every region and only a few
+    // cases to avoid, so the bound is never reached.
+    let mut taken: HashSet<(Vec<u8>, Vec<u8>, Vec<u8>)> = out
+        .iter()
+        .chain(&range)
+        .map(|c| (c.pk.clone(), c.msg.clone(), c.sig.clone()))
+        .collect();
+    let mut fresh = |c: &LmsCase| taken.insert((c.pk.clone(), c.msg.clone(), c.sig.clone()));
+
+    // 3. mutation
     for (name, part, start, len) in mutation_regions() {
-        let at = pick(&mut rng, start, len);
-        let mask = bit(&mut rng);
-        let (mut p, mut m, mut s) = (pk.clone(), s0.msg.clone(), s0.sig.clone());
-        match part {
-            Part::Pk => p[at] ^= mask,
-            Part::Msg => m[at] ^= mask,
-            Part::Sig => s[at] ^= mask,
-        }
-        let what = format!("{name} byte {} ^ {mask:#04x}", at - start);
-        out.push(LmsCase::invalid("mutation", what, &p, &m, &s));
+        let case = (0..MAX_REDRAWS)
+            .map(|_| {
+                let at = pick(&mut rng, start, len);
+                let mask = bit(&mut rng);
+                let (mut p, mut m, mut s) = (pk.clone(), s0.msg.clone(), s0.sig.clone());
+                match part {
+                    Part::Pk => p[at] ^= mask,
+                    Part::Msg => m[at] ^= mask,
+                    Part::Sig => s[at] ^= mask,
+                }
+                let what = format!("{name} byte {} ^ {mask:#04x}", at - start);
+                LmsCase::invalid("mutation", what, &p, &m, &s)
+            })
+            .find(&mut fresh)
+            .expect("a mutation that differs from every earlier case");
+        out.push(case);
     }
 
     // 4. trap
     for (prefix, start, len) in [("root", pk_off::T1, 32), ("I", pk_off::I, 16)] {
         for i in 0..len {
-            let mask = nonzero(&mut rng);
-            let mut p = pk.clone();
-            p[start + i] ^= mask;
-            let what = format!("{prefix}{i} ^ {mask:#04x}");
-            out.push(LmsCase::invalid("trap", what, &p, &s0.msg, &s0.sig));
+            let case = (0..MAX_REDRAWS)
+                .map(|_| {
+                    let mask = nonzero(&mut rng);
+                    let mut p = pk.clone();
+                    p[start + i] ^= mask;
+                    let what = format!("{prefix}{i} ^ {mask:#04x}");
+                    LmsCase::invalid("trap", what, &p, &s0.msg, &s0.sig)
+                })
+                .find(&mut fresh)
+                .expect("a trap that differs from every earlier case");
+            out.push(case);
         }
     }
 
     // 5. range
-    let (m0, sig0) = (&s0.msg, &s0.sig);
-    let with_sig = |at: usize, v: u32| {
-        let mut s = sig0.clone();
-        put_u32(&mut s, at, v);
-        s
-    };
-    let with_pk = |at: usize, v: u32| {
-        let mut p = pk.clone();
-        put_u32(&mut p, at, v);
-        p
-    };
-    for (what, p, s) in [
-        ("q_ge_2h", pk.clone(), with_sig(sig_off::Q, 1024)),
-        ("unknown_ots", pk.clone(), with_sig(sig_off::OTS, 9)),
-        ("unknown_lms", pk.clone(), with_sig(sig_off::LMS, 7)),
-        (
-            "lms_type_mismatch_key",
-            with_pk(pk_off::LMS, 5),
-            sig0.clone(),
-        ),
-        ("L_mismatch", with_pk(pk_off::L, 2), sig0.clone()),
-        ("Nspk_mismatch", pk.clone(), with_sig(sig_off::NSPK, 1)),
-    ] {
-        out.push(LmsCase::invalid("range", what, &p, m0, &s));
-    }
-    let extended = [sig0.as_slice(), &[0]].concat();
-    for (what, s) in [
-        ("truncated", &sig0[..lms::SIG_LEN - 1]),
-        ("extended", extended.as_slice()),
-        ("empty_sig", &[][..]),
-    ] {
-        out.push(LmsCase {
-            expect: Expect::IntOrError(BigInt::from(-1)),
-            ..LmsCase::invalid("range", what, &pk, m0, s)
-        });
-    }
+    out.extend(range);
 
     // 6. index
     let next = leaves[16];

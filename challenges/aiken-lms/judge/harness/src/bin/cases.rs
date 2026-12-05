@@ -5,7 +5,11 @@
 //! usage: cases --seed N --set verify|workload [--raw] [--classes a,b,…]
 //!
 //! - Without `--raw`: the kit's cases file,
-//!   `{"cases":[{"id":"<class>[<i>]","args":[{"bytes":pk},{"bytes":msg},{"bytes":sig}]}]}`.
+//!   `{"cases":[{"id":"<class>.<i>","args":[{"bytes":pk},{"bytes":msg},{"bytes":sig}]}]}`.
+//!   An id is `<class>.<i>`, i counting within the class (`rfc.0`,
+//!   `mutation.17`): the kit's `uplc-judge` accepts only ids of 1 to 64
+//!   characters from `A-Z a-z 0-9 . _ -`. (`verify` and `bench` messages
+//!   name the same case `<class>[<i>]`.)
 //! - With `--raw`: `{"cases":[{"id","pk","msg","sig","expect"}]}`, where
 //!   `expect` is a number, or `"-1|error"` for "-1 or an error".
 //! - `--classes` keeps only the named classes (ids keep their index within
@@ -15,7 +19,7 @@
 //! message on stderr.
 
 use harness::iface::{self, LmsCase, CLASSES, WORKLOAD_CLASS};
-use harness::{labels, Expect};
+use harness::Expect;
 use serde_json::{json, Value};
 use std::process::exit;
 
@@ -36,6 +40,27 @@ fn expect_json(e: &Expect) -> Value {
         Expect::IntOrError(n) => json!(format!("{n}|error")),
         other => die(&format!("no raw form for {other:?}")),
     }
+}
+
+/// `<class>.<i>`, i counting within the class.
+fn ids(cases: &[LmsCase]) -> Vec<String> {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    cases
+        .iter()
+        .map(|c| {
+            let i = match seen.iter_mut().find(|(k, _)| *k == c.class) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    seen.push((c.class, 1));
+                    0
+                }
+            };
+            format!("{}.{i}", c.class)
+        })
+        .collect()
 }
 
 fn main() {
@@ -80,8 +105,7 @@ fn main() {
             }
         }
     }
-    let kit: Vec<_> = all.iter().map(LmsCase::to_case).collect();
-    let ids = labels(&kit);
+    let ids = ids(&all);
     let out: Vec<Value> = all
         .iter()
         .zip(&ids)

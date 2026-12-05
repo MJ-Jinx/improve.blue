@@ -10,7 +10,7 @@ use hbs_lms::Sha256_256;
 use num_bigint::BigInt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -146,32 +146,81 @@ fn verify_cases_have_six_classes_in_order() {
     );
 }
 
-/// Pairs of identical cases (by label). The construction allows exactly two
-/// kinds, by chance: the `lms_type` mutation flips bit 0 of the typecode's
-/// last byte (6 -> 7), which is `range`'s `unknown_lms` (probability 1/32
-/// per seed), and the `I_in_pk` mutation's byte and bit equal a `trap` I
-/// byte's mask (1/255). Both cases of a pair expect -1, so a duplicate is
-/// redundant, never wrong; see the Task 4 report.
+/// A case's three arguments.
+type Args<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+/// Pairs of identical cases (by label): there must be none (Ruling B23).
+/// Before the redraw rule, the `lms_type` mutation could equal `range`'s
+/// `unknown_lms` (bit 0 of the typecode turns 6 into 7; 1/32 per seed,
+/// e.g. seeds 2, 12, 29) and the `I_in_pk` mutation a `trap` I byte (1/255,
+/// e.g. seed 62).
 fn duplicates(cs: &[LmsCase]) -> Vec<(String, String)> {
     let kit: Vec<_> = cs.iter().map(LmsCase::to_case).collect();
     let labels = harness::labels(&kit);
+    let mut first: HashMap<Args, usize> = HashMap::new();
     let mut pairs = Vec::new();
-    for i in 0..cs.len() {
-        for j in i + 1..cs.len() {
-            let (a, b) = (&cs[i], &cs[j]);
-            if (&a.pk, &a.msg, &a.sig) == (&b.pk, &b.msg, &b.sig) {
-                pairs.push((labels[i].clone(), labels[j].clone()));
-            }
+    for (j, c) in cs.iter().enumerate() {
+        let key = (c.pk.as_slice(), c.msg.as_slice(), c.sig.as_slice());
+        if let Some(&i) = first.get(&key) {
+            pairs.push((labels[i].clone(), labels[j].clone()));
+        } else {
+            first.insert(key, j);
         }
     }
     pairs
 }
 
-/// Seeds 1, 2, 3: seed 2 draws the lms_type collision.
-const DUPLICATES: [&[(&str, &str)]; 3] = [&[], &[("mutation[70]", "range[2]")], &[]];
+/// No two cases of one seed share their arguments, for seeds 1..=256
+/// (generated on all cores: about 4 s of key generation per seed).
+#[test]
+fn no_two_cases_of_a_seed_share_their_arguments() {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    let found: Vec<(u64, Vec<(String, String)>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                scope.spawn(move || {
+                    (1..=256u64)
+                        .filter(|s| s % threads == t)
+                        .map(|s| (s, duplicates(&iface::verify_lms(s))))
+                        .filter(|(_, d)| !d.is_empty())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    assert!(found.is_empty(), "{found:?}");
+}
 
-fn as_strs(v: &[(String, String)]) -> Vec<(&str, &str)> {
-    v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+/// The redraw rule changes nothing where no collision happens: the cases
+/// of seed 1 (no collision) are the plan's construction, byte for byte.
+/// sha256 over, for each case in order, u32 BE len || bytes of pk, msg and
+/// sig, then the expectation's text and a newline. Regression pin, computed
+/// by this generator; the cases equal those made before Ruling B23 (the
+/// Task 4 report compares `cases --raw` before and after for seeds 1, 7
+/// and 1000).
+#[test]
+fn seed_one_is_the_plans_construction() {
+    let mut h = Sha256::new();
+    for c in iface::verify_lms(1) {
+        for b in [&c.pk, &c.msg, &c.sig] {
+            h.update((b.len() as u32).to_be_bytes());
+            h.update(b);
+        }
+        let e = match &c.expect {
+            Expect::Int(n) => n.to_string(),
+            Expect::IntOrError(n) => format!("{n}|error"),
+            e => panic!("{e:?}"),
+        };
+        h.update(format!("{e}\n"));
+    }
+    assert_eq!(
+        hex(&h.finalize()),
+        "b97550dd0997eadbb806da544d73f41391aa3483ceb086a39b903087977e9873"
+    );
 }
 
 /// What a rejection case changed: every mutation is one bit of salted[0]
@@ -183,11 +232,7 @@ fn every_case_is_what_its_class_says() {
     for seed in [1, 2, 3] {
         let cs = iface::verify_lms(seed);
         let s0 = cs.iter().find(|c| c.class == "salted").unwrap().clone();
-        assert_eq!(
-            as_strs(&duplicates(&cs)),
-            DUPLICATES[seed as usize - 1],
-            "seed {seed}"
-        );
+        assert_eq!(duplicates(&cs), [], "seed {seed}");
         for c in &cs {
             let id = format!("seed {seed} {} {}", c.class, c.what);
             // hbs-lms 0.2.0-alpha.1 panics (an unwrap in its signature
@@ -244,9 +289,9 @@ fn cases_bin_prints_the_kit_format() {
     let v = run_cases(&["--seed", "1", "--set", "verify"]);
     let cases = v["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 163);
-    assert_eq!(cases[0]["id"], "rfc[0]");
-    assert_eq!(cases[2]["id"], "salted[0]");
-    assert_eq!(cases[162]["id"], "index[4]");
+    assert_eq!(cases[0]["id"], "rfc.0");
+    assert_eq!(cases[2]["id"], "salted.0");
+    assert_eq!(cases[162]["id"], "index.4");
     let lms = iface::verify_lms(1);
     for (c, l) in cases.iter().zip(&lms) {
         assert_eq!(c.as_object().unwrap().len(), 2, "{c}");
@@ -261,7 +306,7 @@ fn cases_bin_prints_the_kit_format() {
     assert_eq!(w.len(), 64);
     assert_eq!(
         (&w[0]["id"], &w[63]["id"]),
-        (&json!("workload[0]"), &json!("workload[63]"))
+        (&json!("workload.0"), &json!("workload.63"))
     );
     let raw = run_cases(&["--seed", "1", "--set", "verify", "--raw"]);
     let raw = raw["cases"].as_array().unwrap();
@@ -279,7 +324,7 @@ fn cases_bin_prints_the_kit_format() {
     }
     assert_eq!(raw[0]["expect"], 170);
     assert_eq!(raw[155]["expect"], "-1|error");
-    assert_eq!(raw[155]["id"], "range[6]");
+    assert_eq!(raw[155]["id"], "range.6");
     // --classes keeps the named classes and their ids.
     let sub = run_cases(&["--seed", "1", "--set", "verify", "--classes", "rfc,range"]);
     let ids: Vec<&str> = sub["cases"]
@@ -289,10 +334,7 @@ fn cases_bin_prints_the_kit_format() {
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 11);
-    assert_eq!(
-        (ids[0], ids[2], ids[10]),
-        ("rfc[0]", "range[0]", "range[8]")
-    );
+    assert_eq!((ids[0], ids[2], ids[10]), ("rfc.0", "range.0", "range.8"));
     // Errors: exit 2, nothing on stdout.
     for bad in [
         &["--seed", "1", "--set", "verify", "--classes", "rfc,nope"][..],
@@ -311,7 +353,8 @@ fn lms_ref() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../crosscheck/lms_ref.py")
 }
 
-/// `cases --raw` piped into `python3 -I lms_ref.py --check -`.
+/// `cases --raw` piped into `python3 -I -B lms_ref.py --check -` (no
+/// bytecode is written into the tree).
 fn python_check(args: &[&str]) -> (i32, Value) {
     let raw = Command::new(CASES)
         .args(args)
@@ -320,7 +363,8 @@ fn python_check(args: &[&str]) -> (i32, Value) {
         .unwrap();
     assert!(raw.status.success());
     let mut py = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(lms_ref())
         .args(["--check", "-"])
         .stdin(Stdio::piped())
@@ -487,4 +531,89 @@ fn the_limits_follow_the_number_of_cases() {
     assert_eq!(secs(v), (90.0, 60.0 + 163.0 * 0.8));
     assert_eq!(secs(b), (90.0, 60.0 + 64.0 * 0.8));
     assert!(secs(v).1 < 3_600.0 && 2.0 * secs(b).1 < 3_600.0);
+}
+
+// ---- case ids (Ruling B23) ----
+
+/// The kit's rule for a cases-file id (`uplc-judge`'s `valid_id`):
+/// 1 to 64 characters from `A-Z a-z 0-9 . _ -`.
+fn kit_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The debug `uplc-judge` of this workspace: built by `cargo test` of the
+/// whole workspace (the kit's own tests use it), else built here.
+fn uplc_judge() -> PathBuf {
+    let exe =
+        Path::new(CASES).with_file_name(format!("uplc-judge{}", std::env::consts::EXE_SUFFIX));
+    if !exe.exists() {
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "uplc-kit", "--bin", "uplc-judge"])
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "cargo build uplc-judge");
+    }
+    exe
+}
+
+#[test]
+fn every_id_is_one_the_judge_accepts() {
+    for seed in ["1", "7", "1000"] {
+        for set in ["verify", "workload"] {
+            for raw in [false, true] {
+                let mut args = vec!["--seed", seed, "--set", set];
+                if raw {
+                    args.push("--raw");
+                }
+                let v = run_cases(&args);
+                let ids: Vec<&str> = v["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["id"].as_str().unwrap())
+                    .collect();
+                assert!(ids.iter().all(|id| kit_id(id)), "{args:?}: {ids:?}");
+                let unique: HashSet<&str> = ids.iter().copied().collect();
+                assert_eq!(unique.len(), ids.len(), "{args:?}");
+            }
+        }
+    }
+    // The kit's own parser takes the cases file as printed: `uplc-judge
+    // eval` on the baseline with seed 1's verify cases. (`differential`
+    // parses with the same function, but off Linux x86_64 it stops before
+    // reading the cases: exit 3, "not run".)
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lms-ids");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = dir.join("cases.json");
+    let program = dir.join("program.flat.hex");
+    let out = Command::new(CASES)
+        .args(["--seed", "1", "--set", "verify"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    std::fs::write(&cases, &out.stdout).unwrap();
+    std::fs::write(&program, BASE).unwrap();
+    let out = Command::new(uplc_judge())
+        .arg("eval")
+        .arg("--program")
+        .arg(&program)
+        .arg("--cases")
+        .arg(&cases)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["summary"]["n"], 163, "{}", v["summary"]);
+    assert_eq!(v["summary"]["errors"], 0, "{}", v["summary"]);
+    let ids: Vec<&str> = v["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!((ids[0], ids[2], ids[162]), ("rfc.0", "salted.0", "index.4"));
 }

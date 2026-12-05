@@ -19,13 +19,14 @@ fn lms_ref() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../crosscheck/lms_ref.py")
 }
 
-/// Runs `python3 -I lms_ref.py --check <file>` on `cases` and returns its
+/// Runs `python3 -I -B lms_ref.py --check <file>` (no bytecode written) on `cases` and returns its
 /// exit code and its JSON line.
 fn python_check(name: &str, cases: Vec<Value>) -> (i32, Value) {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.json"));
     std::fs::write(&file, json!({ "cases": cases }).to_string()).unwrap();
     let out = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(lms_ref())
         .arg("--check")
         .arg(&file)

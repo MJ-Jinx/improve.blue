@@ -10,10 +10,13 @@ edition = "2021"
 panic = "unwind"
 
 # Tests only (Ruling B21): the LMS case generator hashes about a million
-# times per key, which takes minutes unoptimised. This override applies to
-# dev/test builds of dependencies (not the workspace crates); the release
-# profile the judge binaries are built with (setup.sh: --release) is
-# unchanged.
+# times per key. Measured: lms_gen took 387.85 s with everything at
+# opt-level 0 and 14.86 s with these three overrides. `harness` is here as
+# well as the hashing crates because, with only hbs-lms and sha2 optimised,
+# the hbs-lms code instantiated in the unoptimised harness overflows a test
+# thread's 2 MiB stack (keygen in `spike_cases_reproduce_gen_rs`).
+# debug-assertions and overflow-checks stay on. The release profile the
+# judge binaries are built with (setup.sh: --release) is unchanged.
 [profile.dev.package.hbs-lms]
 opt-level = 3
 
