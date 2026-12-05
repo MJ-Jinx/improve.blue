@@ -1,0 +1,146 @@
+# The drain: decides the oldest landed patch with no verdict, against the record as it stands.
+# One run at a time (never cancelled while running); each run decides one id, then dispatches the next.
+# Two scores with fresh seeds and the Haskell differential (Ruling 17) before cb record.
+# Dispatch with baseline=<slug> once at launch to record the baseline.
+name: Accept
+on:
+  push:
+    branches: [main]
+    paths: ["challenges/*/submissions/*.patch"]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "record this challenge's baseline (slug); leave empty to drain"
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: accept
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      slug: ${{ steps.p.outputs.slug }}
+      id: ${{ steps.p.outputs.id }}
+      stage: ${{ steps.p.outputs.stage }}
+      landing: ${{ steps.p.outputs.landing }}
+      by: ${{ steps.p.outputs.by }}
+      by_id: ${{ steps.p.outputs.by_id }}
+      pr: ${{ steps.p.outputs.pr }}
+      sha: ${{ steps.p.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - id: p
+        run: scripts/ci/accept-plan.sh
+        env:
+          BASELINE: ${{ inputs.baseline }}
+  score:
+    needs: plan
+    if: needs.plan.outputs.slug != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/score.sh "$STAGE" "$SLUG" "$ID"
+        env:
+          STAGE: ${{ needs.plan.outputs.stage }}
+          SLUG: ${{ needs.plan.outputs.slug }}
+          ID: ${{ needs.plan.outputs.id }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: score-${{ matrix.n }}
+          path: score.json
+  differential:
+    needs: plan
+    if: needs.plan.outputs.stage == 'promotion'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/accept-differential.sh
+        env:
+          SLUG: ${{ needs.plan.outputs.slug }}
+          ID: ${{ needs.plan.outputs.id }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: differential
+          path: differential.json
+          if-no-files-found: ignore
+  record:
+    needs: [plan, score, differential]
+    if: always() && needs.plan.outputs.slug != ''
+    runs-on: ubuntu-24.04
+    environment: results
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RESULTS_DEPLOY_KEY }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          pattern: score-*
+          path: ${{ runner.temp }}/runs
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          name: differential
+          path: ${{ runner.temp }}/differential
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/accept-record.sh
+        env:
+          SLUG: ${{ needs.plan.outputs.slug }}
+          ID: ${{ needs.plan.outputs.id }}
+          STAGE: ${{ needs.plan.outputs.stage }}
+          LANDING: ${{ needs.plan.outputs.landing }}
+          BY: ${{ needs.plan.outputs.by }}
+          BY_ID: ${{ needs.plan.outputs.by_id }}
+          PR: ${{ needs.plan.outputs.pr }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          RUNS: ${{ runner.temp }}/runs
+          DIFFERENTIAL: ${{ runner.temp }}/differential/differential.json
+  next:
+    needs: record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/accept-next.sh
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
