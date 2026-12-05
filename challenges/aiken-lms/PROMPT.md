@@ -8,15 +8,39 @@ correct on every case the verifier checks.
 ## The program and its interface
 
 The program is applied to Data arguments and must return the expected value.
-In this toy it takes two arguments, each a Data integer (`I n`), and must
-return their sum as an integer (not as Data). An argument that is not a Data
-integer must make it fail with an evaluation error. It must be right for
-integers of any size; the cases use arguments in [−2^62, 2^62), so sums of
-at most 2^63 in magnitude. [KIT-TOY]
+It verifies one LMS signature (RFC 8554 HSS with L = 1,
+`LMS_SHA256_M32_H10`, typecode 6, and `LMOTS_SHA256_N32_W4`, typecode 3). It
+takes three Data bytestrings (`B`): the public key (60 bytes), the message
+and the signature (2,512 bytes). If the signature is a valid signature of the
+message under the key with those parameters, it must return the signature's
+leaf index q (0 to 1023) as an integer (not as Data). If the input is not a
+valid RFC 8554 signature of the message under the key (a changed byte, a
+wrong length, a typecode or level count that does not match the bytes that
+follow, in the key, the signature or both), it must return −1; where the key
+or the signature has the wrong length, an evaluation error is accepted in
+place of −1. A signature genuinely valid under another RFC 8554 parameter
+set is outside the contract: no case tests one. In the judge's words
+(`iface::CONTRACT`): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4
+signature returns q; anything that is not a valid RFC 8554 signature of the
+message under the key returns -1 (an evaluation error only in shape); a
+signature valid under another RFC 8554 parameter set is outside the
+contract, untested (the RFC 8554 Appendix F vectors are self-tests of the
+judge, not verify cases)`.
 
-The verifier runs fixed edge cases, cases drawn from a seed you cannot know
-in advance (`CB_SEED`, fresh per run), and malformed inputs. A program that
-is right only on the cases you have seen will fail. [KIT-TOY]
+The baseline is a plain transcription of RFC 8554's algorithms in Aiken,
+`work/aiken-lms/src/lib/lms.ak`, compiled with Aiken v1.1.21 (`aiken export
+--module lms --name hss_verify --trace-level silent`, whose `compiledCode`
+`uplc-judge import` turns into `program.flat.hex`). You may work in Aiken,
+in textual UPLC, or in anything else that produces a Plutus V3 program.
+
+The verifier signs with a fresh key drawn from a seed you cannot know in
+advance (`CB_SEED`, fresh per run): valid signatures at random leaves, at
+the edge leaves 0, 1, 1022 and 1023, and on an empty and a 4,096-byte
+message; fixed cases on every header field (the level count, both LMS
+typecodes, both LM-OTS typecodes, q), including the key and the signature
+changed together so that their typecodes agree; keys and signatures of the
+wrong length; and signatures and keys with one bit or byte changed. A program that is right only on the cases you have seen, or that
+skips any check RFC 8554 requires, will fail.
 
 ## What you may edit
 
@@ -55,6 +79,17 @@ Run from the repository root:
   verify and score, writing `score.json`. A patch that `cb score` does not
   verify is not worth submitting.
 
+The whole path from a clone of a fork to a pull request, as
+`challenges/aiken-lms/SUBMITTING.md` gives it:
+
+```sh
+scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
+cb work aiken-lms                                    # edit work/aiken-lms/program.flat.hex (and src/)
+cb score aiken-lms --patch "$(cb patch aiken-lms --id <login>-<name> --summary "<one line>")"
+git switch -c <name> && git add challenges/aiken-lms/submissions/ && git commit -m "aiken-lms: <name>"
+git push -u origin HEAD && gh pr create --fill --base main
+```
+
 ## How the fee is computed
 
     fee = mem × 0.0577 + cpu × 0.0000721 + ref_bytes × 15   (lovelace per run)
@@ -64,9 +99,13 @@ Size is paid on every run, at 15 lovelace per byte: a smaller program and a
 cheaper-to-run program both raise the score, and trading size for steps is
 the game. An improvement must beat the record by at least 1%.
 
-For this toy the baseline is `λa b. a + (b + 0)`, 18 bytes: 158.8346884
-lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
-`fee_ratio` 1.2727253149616768. [KIT-TOY]
+The baseline is 1,852 bytes of flat. Per signature it costs about
+3,383,000,000 cpu and 6,436,000 mem on average, 615,293 lovelace to run plus
+27,825 for its bytes (seed 1000). The hashing itself, about 515 SHA-256
+calls per signature, is estimated at about 250,000,000 cpu
+(Ryun1/auto-research-challenge-builder#122): most of the baseline's cost is
+the work around the hashes. Building the `I ‖ u32str(q)` prefix of the hashes once, and
+`I ‖ q ‖ u16str(i)` once per chain, already gives `fee_ratio` ≈ 1.121.
 
 ## What the judge refuses (do not waste runs on these)
 
@@ -85,16 +124,19 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
   16,384 deep.
 - At run time: more than 100,000,000,000 cpu or 165,000,000 mem in one case,
   or more than 90 s of wall time in one case. A verify run may take at most
-  60 s + 0.8 s per case, and when scoring, your program gets its own 60 s +
-  0.8 s per workload case. [KIT-TOY]
-- Running out of budget, an evaluator panic (`evaluator-panic`) and
-  `overflow` are failures even where an error is expected. Stay away from
-  the edges where the judge's evaluator is known or believed to differ from
-  the node (listed in `challenges/aiken-lms/THREAT_MODEL.md`, "Known divergences
-  from the node"): `constrData` with a tag below 0 or of 2^64 or more,
+  60 s + 0.8 s per case (203 cases, 222.4 s), and when
+  scoring, your program gets its own 60 s + 0.8 s per workload case (64
+  cases, 111.2 s).
+- Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`
+  and `node-rejects` (a call the node would reject) are failures even where
+  an error is expected. Stay away from the edges where the judge's evaluator
+  is known to differ from the node (listed in
+  `challenges/aiken-lms/THREAT_MODEL.md`, "Known divergences from the node",
+  which is not a complete list): `constrData` with a tag below 0 or of 2^64 or more,
   `expModInteger` with a base or exponent outside [−2^8191, 2^8191 − 1] or
-  a modulus above 2^8191 − 1, `sliceByteString` with a start or a length of 2^64
-  or more, and `shiftByteString` or `rotateByteString` by an amount outside
+  a modulus above 2^8191 − 1, `sliceByteString` with a start or a length
+  outside [−2^63, 2^63 − 1], `indexByteString` with an index outside [−2^127, 2^127 − 1], and
+  `shiftByteString` or `rotateByteString` by an amount outside
   [−2^63, 2^63 − 1].
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes

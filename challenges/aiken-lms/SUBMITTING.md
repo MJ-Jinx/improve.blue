@@ -1,14 +1,43 @@
 # Submitting to aiken-lms
 
 The task: write a Plutus V3 program that the judge accepts and that costs
-less to use on mainnet than the reference, measured by `fee_ratio`. For this
-toy, the program takes two Data integers and must return their sum as an
-integer; any other result, or an error, fails. [KIT-TOY]
+less to use on mainnet than the reference, measured by `fee_ratio`. The
+program verifies one LMS signature: RFC 8554 HSS with L = 1,
+`LMS_SHA256_M32_H10` and `LMOTS_SHA256_N32_W4`. It is applied to three Data
+bytestrings (`B`): the 60-byte public key, the message and the 2,512-byte
+signature. If the signature is a valid signature of the message under the
+key with those parameters, it must return the signature's leaf index (0 to
+1023) as an integer; if the input is not a valid RFC 8554 signature of the
+message under the key, it must return −1. Any other result fails, and so
+does an error, except where the key or the signature has the wrong length:
+there an evaluation error is accepted in place of −1. A signature genuinely
+valid under another RFC 8554 parameter set is outside the contract and never
+tested. `README.md` states the contract in full and describes the cases, the
+baseline and what it costs.
 
 A submission is one patch file. It changes only `program.flat.hex` (the
 scored program) and, if you like, files under `src/` (your source, kept for
 review). Run every command below from the root of your fork, with `cb` on
 your PATH.
+
+## In short
+
+From a clone of your fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`):
+
+```sh
+scripts/get-cb.sh && export PATH="$PWD/.cb/bin:$PATH"
+cb work aiken-lms                                    # edit work/aiken-lms/program.flat.hex (and src/)
+cb score aiken-lms --patch "$(cb patch aiken-lms --id <login>-<name> --summary "<one line>")"
+git switch -c <name> && git add challenges/aiken-lms/submissions/ && git commit -m "aiken-lms: <name>"
+git push -u origin HEAD && gh pr create --fill --base main
+```
+
+`scripts/get-cb.sh` downloads the `cb` release pinned in `cb.pin`, checks
+its sha256 before running it, and prints its path. Where no prebuilt `cb`
+exists (macOS on Intel, Linux on arm64, or a glibc older than 2.39) it exits
+3 and prints the `cargo install` command that builds the same version from
+source. `cb score` builds the judge once with Rust (install it with rustup);
+later runs reuse the build. The sections below explain each step.
 
 ## 1. Get a copy to edit
 
@@ -74,9 +103,10 @@ Every patch applies to the frozen baseline: a patch built on another
 submission (`--from`) carries that submission's changes too, and
 `Builds-on` only records where you started. Applying is exact (no fuzz).
 
-An open PR keeps the version of `cb` it was opened with until it merges
-`main`: if the repository bumps its `cb` pin while your PR is open, merge
-`main` into your branch to be judged by the new one.
+The workflows always use the `cb` pinned on `main` at the time they run:
+if the repository bumps its `cb` pin while your PR is open, the next run
+judges your PR with the new one. Pushing again re-gates the PR on the
+current `main`.
 
 ## What the judge refuses
 
@@ -91,14 +121,18 @@ deep, or has bytes after the program. Each refusal names its code.
 
 Each case runs with a budget of 100,000,000,000 cpu and 165,000,000 mem, and
 at most 90 s of wall time. A verify run may take at most 60 s plus 0.8 s
-per case, and when scoring, your program gets its own 60 s plus 0.8 s per
-workload case (the reference is timed separately). Running out of any of
-these fails the submission. [KIT-TOY]
+per case (203 cases, 222.4 s), and when scoring, your program
+gets its own 60 s plus 0.8 s for each of the 64 workload cases, 111.2 s (the
+reference is timed separately). Running out of any of these fails the
+submission. The baseline uses about a third of these budgets' mainnet
+equivalent (one transaction's 10,000,000,000 cpu) per signature and stays
+far inside every limit.
 
-Running out of budget, an evaluator panic and `overflow` never count as an
-expected error. `THREAT_MODEL.md`, "Known divergences from the node", lists
-the inputs where the judge's evaluator is known or believed to differ from
-the node; keep away from them.
+Running out of budget, an evaluator panic, `overflow` and `node-rejects` (a
+call the node would reject) never count as an expected error.
+`THREAT_MODEL.md`, "Known divergences from the node", lists the inputs where
+the judge's evaluator is known to differ from the node (not a complete list);
+keep away from them.
 
 ## How it is scored
 
@@ -114,6 +148,8 @@ and a cheaper-to-run program both raise the score: trading size for steps is
 the game. To beat the record, a submission must improve on it by at least 1%
 (`min_improvement_bips = 100`).
 
-For this toy the baseline costs 158.8346884 lovelace to run plus 285 for its
-19 charged bytes; `λa b. a + b` (14 bytes) costs 123.7277916 + 225, a
-`fee_ratio` of 1.2727253149616768. [KIT-TOY]
+For aiken-lms the reference is the baseline, 1,852 bytes of flat. On the
+workload of seed 1000 it costs 615,293.05 lovelace to run per signature (the
+mean) plus 27,825 for its 1,855 charged bytes, 643,118.05 in all. Building
+the `I ‖ u32str(q)` prefix of the hashes once, and `I ‖ q ‖ u16str(i)` once
+per chain, already gives `fee_ratio` ≈ 1.121 (`exec_fee_ratio` ≈ 1.127).

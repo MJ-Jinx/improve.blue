@@ -1,0 +1,28 @@
+Challenge: aiken-lms
+Builds-on: baseline
+Summary: broken: lms_verify takes the LM-OTS typecode from the signature and never reads the key's
+
+diff --git a/program.flat.hex b/program.flat.hex
+--- a/program.flat.hex
++++ b/program.flat.hex
+@@ -16,7 +16,7 @@
+ a833700601e601c6030004601c6eb4c08cc084dd5000a5eb8101f180999bca4a3300133700602400
+ 8601a602e00348022036b8c203c375a60426044603e6ea8c084c07cdd5000a03a301233794946600
+ 2601a00548022032b8c20384070444b3001980099b87371a0049038528528a0328a60103d87a8000
+-8cc004cde5251301400299bca4a26600e9004001660029008520208012e319800a406148102004b8
++8cc004cde5251301400299bca4a26600e9004000e60029008520208012e319800a406148102004b8
+ c4530103d87a8000488888c8c966002603060426ea8006264b300130193022375400313322598009
+ 9b88371a01690084530103d87a80008992cc006600266e1ccde5251330124802003002a942945024
+ 45300103d87a80008acc004cdc41b8d00c30143013301d0028a60103d87a80008acc006600266e1c
+diff --git a/src/lib/lms.ak b/src/lib/lms.ak
+--- a/src/lib/lms.ak
++++ b/src/lib/lms.ak
+@@ -209,7 +209,7 @@
+     None
+   } else {
+     let pubtype = str_to_u32(bytes(public_key, 0, 4))
+-    let otspubtype = str_to_u32(bytes(public_key, 4, 4))
++    let otspubtype = str_to_u32(bytes(sig, 4, 4))
+     let i_id = bytes(public_key, 8, 16)
+     let t1 = bytes(public_key, 24, m)
+     when (lms_height(pubtype), ots_params(otspubtype)) is {

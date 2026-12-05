@@ -11,12 +11,152 @@ result and prices each run as mainnet would.
 This README is for the challenge maker. Participants read `SUBMITTING.md`;
 their coding agent is handed `PROMPT.md`.
 
-The kit ships a toy: the program takes two Data integers and returns their
-sum. In `README.md`, `SUBMITTING.md`, `PROMPT.md`, `THREAT_MODEL.md` and
-`context.toml`, every paragraph a real challenge must rewrite ends with the
-marker KIT-TOY in square brackets; `cb preflight` (from `cb` 0.2.0) warns
-while any is left.
-[KIT-TOY]
+This copy is the aiken-lms challenge: the program verifies one LMS (RFC
+8554) signature, and the score is how cheaply it does so. The section
+"aiken-lms" below describes the interface, the cases, the baseline and its
+costs; the paragraphs of the kit's that described its toy now describe
+aiken-lms.
+
+## aiken-lms
+
+This section is the challenge itself; the rest of this file is the UPLC
+kit's description of the judge, which is the same in every challenge.
+
+### The interface
+
+A submission is `λpk. λmsg. λsig. i`: a Plutus V3 program applied to three
+Data bytestrings, `B pk`, `B msg` and `B sig`, that returns an integer
+constant (not Data). The contract:
+
+- A valid RFC 8554 HSS signature of `msg` under `pk` with L = 1,
+  `LMS_SHA256_M32_H10` (typecode 6) and `LMOTS_SHA256_N32_W4` (typecode 3),
+  so a 60-byte key and a 2,512-byte signature: the program returns its leaf
+  index q (0 to 1023, the same as its LMS index at L = 1).
+- An input that is not a valid RFC 8554 signature of the message under the
+  key (a changed byte, a wrong length, a typecode or level count that does
+  not match the bytes that follow, in the key, the signature or both): the
+  program returns −1. An evaluation error is accepted in place of −1 only
+  in the `shape` class (a key or a signature of the wrong length).
+- A signature that is genuinely valid under another RFC 8554 parameter set
+  (another L, H or W) is outside the contract: no case tests one, and either
+  answer is accepted.
+
+The judge states it in one line (`iface::CONTRACT`, which `judge/bin/cases`
+prints when given an unknown class): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4
+signature returns q; anything that is not a valid RFC 8554 signature of the
+message under the key returns -1 (an evaluation error only in shape); a
+signature valid under another RFC 8554 parameter set is outside the
+contract, untested (the RFC 8554 Appendix F vectors are self-tests of the
+judge, not verify cases)`.
+
+### The cases
+
+`judge/harness/src/iface.rs` builds every case from `CB_SEED` with one
+ChaCha20 stream and a fresh HSS key (keys and signatures by `hbs-lms`,
+`judge/harness/src/lms.rs`). Verify runs 203 cases in these classes,
+in this order:
+
+| Class | Cases | Expect | What |
+|---|---|---|---|
+| `salted` | 16 | q | valid signatures at random leaves (not 0, 1, 1022 or 1023), each on its own message |
+| `index` | 7 | q | valid signatures at leaves 0, 1, 1022, 1023 and one more random leaf, then one on an empty message and one on a 4,096-byte message |
+| `header` | 21 | −1 | each of the 3 high bytes of the 7 four-byte header fields (signature: Nspk, q, LM-OTS type, LMS type; key: L, LMS type, LM-OTS type) made non-zero |
+| `range` | 16 | −1 | q = 1024 and 2^32 − 1; another defined typecode (W8 and H15 in the signature, W8 and H5 in the key) and the unassigned 0xFF for each of the four typecodes; L = 2; Nspk = 1; then four that change the key and the signature together, consistently (both LM-OTS types W8; both LMS types H5; both 7; key L = 2 with signature Nspk = 1), so that the typecodes agree but do not match the bytes that follow |
+| `shape` | 8 | −1 or an evaluation error | a signature truncated, extended or empty; a key truncated, extended (by a zero or another byte), empty or only its first 4 bytes |
+| `mutation` | 87 | −1 | one bit flipped in each region of a valid case: every header field, C, each of the 67 chain values, each of the 10 path nodes, the message, and the key's L, typecodes and identifier I |
+| `trap` | 48 | −1 | one byte of the key's root (32) or identifier (16) changed |
+
+The workload `bench` scores is 64 valid signatures at random leaves of
+another key drawn from the seed, on random messages; every one expects its
+leaf index. `judge/bin/cases --seed N --set verify|workload [--raw]`
+prints either set as a cases file for `uplc-judge eval` and `differential`
+(ids `<class>.<i>`; verify and bench name the same case `<class>[<i>]`).
+Every expectation is checked against an independent Python reference
+(`judge/crosscheck/lms_ref.py`). Two kinds of evidence show that the classes
+catch lazy verifiers: the six wrong programs in `preflight/broken/`, real
+programs run through the real judge, must each fail verify
+(`judge/harness/tests/lms_broken.rs`, and `cb preflight`); and 32 wrong
+verifiers modelled in Python (`judge/crosscheck/lms_mutants.py`, test
+`every_shortcut_fails_a_case_on_every_seed`) must each fail a case on
+every seed from 1 to 8.
+
+The RFC 8554 Appendix F vectors (`vectors/`) are L = 2 and use H5 and W8,
+so they are outside the contract and are not verify cases: they check the
+judge's own LMS code, and a harness test pins that the reference, a
+general HSS verifier, returns 170 and 100 on them at this cost. That is a
+fact about the reference, not a requirement: a submission need only meet
+the L = 1 contract above.
+
+| Vector | Result | cpu | mem |
+|---|---|---|---|
+| TC1 (L=2) | 170 | 35,688,156,628 | 43,590,653 |
+| TC2 (L=2) | 100 | 21,818,066,178 | 28,901,710 |
+
+Both cost more than one transaction allows (10,000,000,000 cpu) and stay
+under the evaluation cap.
+
+### Scoring
+
+`fee_ratio` is the reference's total fee over the workload divided by the
+candidate's (see "Scoring" below): per run, the execution fee plus 15
+lovelace per byte of the program wrapped once as a CBOR bytestring. The
+reference is the baseline. A submission must beat the record by at least
+1% (`min_improvement_bips = 100`). `fits_tx` is reported, never ranked.
+
+### The baseline
+
+`baseline/program.flat.hex` is a plain transcription of RFC 8554's
+algorithms in Aiken (`baseline/src/lib/lms.ak`), 1,852 bytes of flat
+(1,855 charged). On the workload of seed 1000, as
+`judge/harness/tests/lms_iface.rs` asserts:
+
+| | cpu | mem |
+|---|---|---|
+| mean per signature | 3,383,128,596 | 6,436,213 |
+| worst signature | 3,878,718,848 | 6,993,123 |
+
+That is a fee of 643,118 lovelace per run: 615,293 to execute and 27,825
+for the script's bytes. The worst signature fits one transaction at 38.8%
+of its steps (10,000,000,000) and 42.4% of its memory (16,500,000, the
+pinned `maxTxExecutionUnits`). The hashing itself, about 515 SHA-256 calls
+per signature, is estimated at about 0.25e9 cpu
+(Ryun1/auto-research-challenge-builder#122), so most of the baseline's
+cost is the work around the hashes. Building the `I ‖ u32str(q)` prefix
+once, and `I ‖ q ‖ u16str(i)` once per chain, already gives `fee_ratio`
+≈ 1.121 (`exec_fee_ratio` ≈ 1.127).
+
+### `sliceByteString` and the judge's guard
+
+An LMS verifier slices its inputs constantly. The judge is the `uplc`
+crate 1.1.24 plus guards: when a run returns a value and the program holds
+`sliceByteString`, the judge runs it again in a guarded twin, and if any
+slice there has a start or a length outside [−2^63, 2^63 − 1] the case's
+outcome is the error `node-rejects` (the node would fail the call), which
+never passes a case. For a participant this changes nothing unless the
+program passes such out-of-range slice arguments. A program that contains
+the builtin is evaluated twice, inside the same time limits.
+
+### Rebuilding the baseline
+
+With Aiken v1.1.21 and the judge built (`./setup.sh` here), from the
+repository root:
+
+```sh
+scripts/dev/build-program.sh challenges/aiken-lms/baseline/src out.hex
+```
+
+`out.hex` is byte-identical to `baseline/program.flat.hex` (sha256 of the
+flat bytes `631cbb95d7c36e95dbb86f6f70781db1e6f511043cd7286dfdd99124f5e02192`);
+`baseline/src/README.md` has the details. CI never builds Aiken: it scores
+the committed hex.
+
+### What never changes
+
+`judge/kit/` (`uplc-kit`, the generic judge and `uplc-judge`) and the
+generic harness (`harness/src/lib.rs`, `src/bin/verify.rs`,
+`src/bin/bench.rs`) are the kit's, the same in every challenge. The
+reference, the cost model and the cases are the maintainer's. A submission
+changes only `program.flat.hex` and `src/`.
 
 ## Layout
 
@@ -29,18 +169,22 @@ while any is left.
 | `THREAT_MODEL.md` | Answers `cb`'s threat-model questions; preflight checks every one is answered | the maker: rewrite the marked paragraphs |
 | `context.toml` | Why the challenge matters, for the public site | the maker: rewrite all of it |
 | `.gitignore` | `judge/bin/`, `judge/target/` | nobody |
-| `setup.sh` | Builds `judge/` once per source hash into a cache and copies `uplc-judge`, `verify` and `bench` into `judge/bin/` | nobody |
+| `setup.sh` | Builds `judge/` once per source hash into a cache and copies `uplc-judge`, `verify`, `bench` and `cases` into `judge/bin/` | nobody |
 | `verifier/run` | `cb`'s verify command: runs `judge/bin/verify` | nobody |
 | `bench/run` | `cb`'s score command: runs `judge/bin/bench` | nobody |
 | `baseline/program.flat.hex` | The tree every patch applies to: the program participants start from | the maker |
-| `baseline/src/` | Its source, kept for review and never built (the toy's is `toy.uplc`) | the maker |
+| `baseline/src/` | Its source, kept for review and never built: an Aiken v1.1.21 project (`lib/lms.ak`, `lib/lms_tests.ak`, `README.md`) | the maker |
 | `reference/program.flat.hex` | The program whose fee is the ratio's numerator; never edited by a submission | the maker |
-| `preflight/broken/{off-by-one,partial,constant}.patch` | Three patches that must each fail verify | the maker |
+| `preflight/broken/{off-by-one,partial,constant,ignore-lms-typecode,ignore-pk-ots-type,low-byte-typecode}.patch` | Six patches that must each fail verify, each a lazy verifier (source change and rebuilt hex) | the maker |
+| `vectors/` | The RFC 8554 Appendix F test vectors, `extract.py` and `SOURCE.md` | the maker |
 | `judge/Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | The judge workspace (`kit`, `harness`), Rust 1.97.1, `uplc =1.1.24` | only to add a harness dependency |
 | `judge/kit/` | `uplc-kit`, the generic judge, and the `uplc-judge` command | never |
-| `judge/harness/src/lib.rs`, `src/bin/` | The generic `verify` and `bench` | never |
-| `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return | the maker |
-| `judge/harness/tests/toy.rs` | The toy's tests | the maker: replace |
+| `judge/harness/src/lib.rs`, `src/bin/verify.rs`, `src/bin/bench.rs` | The generic `verify` and `bench` | never |
+| `judge/harness/src/lms.rs`, `src/bin/cases.rs` | The HSS/LMS case generator (over `hbs-lms`), and `cases`, which prints the cases for the differential and the cross-check | the maker |
+| `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return, and the wrapper's cases (`wrapper_cases`) | the maker |
+| `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee` (the aiken-lms stateful lock) <!-- task-5 --> | the maker: replace or delete |
+| `judge/harness/tests/lms_gen.rs`, `lms_iface.rs`, `lms_broken.rs` | The adapter's tests: the generator, the cases and their cross-check, the broken patches | the maker |
+| `judge/crosscheck/` | The independent Python reference every expectation is checked against (`lms_ref.py`) and the 32 modelled wrong verifiers the classes must catch (`lms_mutants.py`), standard library only | the maker |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
 | `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `toy-cases.json`, `programs/`, `probes/` | the maker: `toy-cases.json` and `programs/` |
@@ -52,8 +196,8 @@ while any is left.
    counts, reported in the order first seen), the Data arguments, and an
    `Expect`: `Int`, `Bool`, `Error`, `IntOrError` or `BoolOrError`.
    - Salt the verify cases from the seed, so a program that is right only on
-     cases it could know in advance fails. The toy draws 32 of its 38 cases
-     from `CB_SEED` (`ChaCha20Rng`). [KIT-TOY]
+     cases it could know in advance fails. aiken-lms draws every case from
+     `CB_SEED` (`ChaCha20Rng`), with a fresh key.
    - Every workload case must expect a value, not an error: `bench` requires
      the candidate and the reference to be right on every case.
    - An expected integer must be at most 4,096 bytes: a larger result comes
@@ -62,8 +206,10 @@ while any is left.
      evaluation error whose fixed code is in `EVALUATION_ERROR_CODES`
      (`judge/kit/src/eval.rs`). Running out of budget (`out-of-budget`), a
      panic in the evaluator (`evaluator-panic`), an unknown kind of error
-     (`evaluation-error`) and `overflow` (raised at the pinned evaluator's
-     own representation limits) never count as the expected error. A code is
+     (`evaluation-error`), `overflow` (raised at the pinned evaluator's
+     own representation limits) and `node-rejects` (a call the node would
+     reject, caught by the judge's guarded twin run) never count as the
+     expected error. A code is
      accepted only if the evaluator raises it exactly where the node fails.
    - `TIME_LIMITS` (below) is also set here.
 2. `judge/harness/tests/toy.rs`: replace it with tests of your adapter.
@@ -89,11 +235,46 @@ while any is left.
    cases the Haskell differential runs in CI.
 8. The marked paragraphs in `THREAT_MODEL.md`, `SUBMITTING.md`,
    `PROMPT.md` and this file, and all of `context.toml`.
+9. `judge/wrapper/` and `wrapper_cases(seed)` in `iface.rs` (see "The
+   wrapper" below): a validator that calls your program the way a real one
+   would, and the mock ScriptContexts it reads. Or delete `judge/wrapper/`:
+   `bench` then still scores, and reports `fidelity_wrapper_fee: null` with
+   `fidelity_wrapper_error` naming the missing file.
 
-There is no wrapper in this version of the kit: `bench` does not report a
-`fidelity_wrapper_fee`, and nothing runs the candidate inside a validator.
-`uplc-judge eval` and `differential` accept `--wrapper W`, but no challenge
-uses it yet.
+### The wrapper
+
+`bench` reports, and never ranks, what the candidate costs when a real
+spending validator calls it: after the score is known it evaluates
+`[[wrapper candidate] context]` on each of `iface::wrapper_cases(seed)` and
+adds to `metrics`:
+
+- `fidelity_wrapper_fee`: the mean fee of one wrapped run in lovelace, the
+  execution fee plus the reference-script fee of the candidate's bytes and
+  the wrapper's, each wrapped once as a CBOR bytestring (as `uplc-judge eval
+  --wrapper` charges);
+- `fidelity_wrapper_exec_fee`: its execution part alone.
+
+Every wrapped run must return unit, as a Plutus V3 validator must. A wrapper
+that is missing, refused, fails on a case or passes its time limit gives
+both `null` and `fidelity_wrapper_error` (`case <i>: …`, `cannot read
+judge/wrapper/wrapper.flat.hex`, …), and the score is unchanged: a candidate
+right on the workload that fails inside the wrapper still scores. The
+contexts are the judge's own data, built from the seed with
+`uplc_kit::context::SpendContext` (a V3 `ScriptContext` for spending: the
+16-field `TxInfo`, the redeemer and `SpendingScript`); nothing in them comes
+from the submission. `judge/bin/wrapper-cases --seed <n>` prints them as a
+cases file for `uplc-judge eval --wrapper` and `differential --wrapper`.
+
+The aiken-lms wrapper is a stateful lock, a Plutus V3 spending validator
+`λf. λctx. …`: its datum holds the public key and the next unused leaf
+index; it takes the message to be the blake2b-256 of the spent input's
+reference and the transaction's outputs, calls `f pk msg sig` with the
+signature from the redeemer, requires the returned index to be at least the
+datum's, and requires the continuing output to carry the same key with the
+index plus one. Its 4 cases are spends signed at fresh leaves.
+`fidelity_wrapper_fee` is the script part of the fee (execution plus the
+reference-script fee of the candidate and the wrapper) on a mock context,
+not a transaction's fee. <!-- task-5 -->
 
 ### What a program should return
 
@@ -112,6 +293,10 @@ still compare equal.)
 `src/bin/`) are the same in every challenge. Challenge-specific code lives
 only in `harness/src/iface.rs`, in modules it adds, and in its tests.
 
+In aiken-lms that code is `harness/src/iface.rs`, `harness/src/lms.rs`,
+`harness/src/bin/cases.rs` (a binary the kit does not have), the tests
+under `harness/tests/` and `crosscheck/`.
+
 ### Time limits
 
 The budget does not bound wall time, so a watchdog does. One case may take
@@ -120,17 +305,21 @@ gives each program its own limit of 60 s + 0.8 s per workload case: the
 reference first, then the candidate. The per-case limit is never above the
 total. Past a limit the run prints `time limit exceeded at <class>[i]`: while
 the candidate runs that is the candidate's failure (exit 1), while the
-reference runs it is infrastructure (exit 2).
+reference runs it is infrastructure (exit 2). The wrapper's runs come
+last, in a third phase with its own limit of 60 s + 0.8 s per wrapper case;
+a trip there gives `fidelity_wrapper_fee: null` with `time limit exceeded at
+wrapper case <i>`, still exit 0 with the score.
 
-For the toy, verify's limit is 90.4 s (38 cases) and each program's bench
-limit 111.2 s (64 cases). [KIT-TOY]
+For aiken-lms, verify's limit is 222.4 s (203 cases), each
+program's bench limit 111.2 s (64 cases) and the wrapper's 63.2 s (4 cases).
 
 `cb` stops any verify or score run after 3,600 s and counts it as an
 infrastructure failure. The judge's own message comes first only while the
 run's limits add up to less than that: with the default limits, a verify of
-at most 4,425 cases and a bench workload of at most 2,175 cases (the
-candidate's limit starts when the reference ends, so it can trip as late as
-120 s + 1.6 s per workload case). Beyond that, or with raised limits, a slow
+at most 4,425 cases and a bench workload of at most 2,175 cases without a
+wrapper (the candidate's limit starts when the reference ends, so it can
+trip as late as 120 s + 1.6 s per workload case), or 2,135 with the toy's 4
+wrapper cases (the wrapper's 63.2 s come after). Beyond that, or with raised limits, a slow
 candidate is cut off by `cb`'s timeout as infra, not failed by the judge.
 
 These are `TimeLimits::DEFAULT` (`judge/kit/src/watchdog.rs`, with the
@@ -157,12 +346,12 @@ exact integer sums. A smaller program and a cheaper-to-run program both raise
 it; trading size for steps is the game. `exec_fee_ratio` (execution fees
 only) is reported beside it and does not rank.
 
-For the toy, every workload case costs what (I 2, I 3) costs. The baseline
-(18 bytes) pays 158.8346884 lovelace to run plus 19 × 15 = 285 lovelace for
-its bytes, 443.8346884 in all; `λa b. a + b` (14 bytes,
-`01010022337006eb4008dd680081`) pays 123.7277916 + 15 × 15 = 348.7277916.
-So `fee_ratio` is 1.2727253149616768 and `exec_fee_ratio`
-1.2837430163911534. [KIT-TOY]
+For aiken-lms, on the workload of seed 1000, the baseline (1,852 bytes)
+pays 615,293.05 lovelace per run to execute plus 1,855 × 15 = 27,825 for
+its bytes, 643,118.05 in all. The prefix-once variant described in
+"aiken-lms" above (1,850 bytes) gets `fee_ratio` ≈ 1.121 and
+`exec_fee_ratio` ≈ 1.127: its 2 bytes fewer count for less than its cheaper
+execution.
 
 `fits_tx` reports whether the costliest case fits one transaction (at most
 10,000,000,000 cpu and 16,500,000 mem); it does not rank or refuse.
@@ -177,12 +366,13 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 | Entry point | Output |
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
-| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (the toy: `"38 cases passed: edge 5, salted 32, malformed 1"`, 38 [KIT-TOY]). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
-| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx"}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
+| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (aiken-lms: `"203 cases passed: salted 16, index 7, header 21, range 16, shape 8, mutation 87, trap 48"`, 203). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
+| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx", "fidelity_wrapper_fee", "fidelity_wrapper_exec_fee"[, "fidelity_wrapper_error"]}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
+| `judge/bin/wrapper-cases --seed N` | `{"cases": [{"id": "w0", "args": [{"cbor": "<context>"}]}, …]}`, the same for the same seed; a bad argument is `{"error": "usage: …"}` with exit 2 |
 | `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |
 | `judge/cost-model/check-koios.sh` | `{"ok", "protocol_major", "plutus_v3_params", "plutus_v3_sha256", "prices_match", "max_tx_match", "ref_script_fee_match"}`. Exit 1 on drift, 2 if unreachable |
@@ -222,7 +412,8 @@ fetched and run only on Linux x86_64 in GitHub Actions).
 `setup.sh` builds the frozen judge (`judge/`, on `uplc =1.1.24` from the
 committed `Cargo.lock`) once per judge source hash into
 `${CB_UPLC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cb-uplc-judge}/<key>/bin/`
-and copies `uplc-judge`, `verify` and `bench` (mode 755) into `judge/bin/`.
+and copies `uplc-judge`, `verify`, `bench` and `wrapper-cases` (mode 755)
+into `judge/bin/`.
 The key is the first 16 hex characters of the sha256 of the sorted per-file
 sha256 list of `judge/` (relative paths, excluding `target/` and `bin/`), so
 the same judge in any directory hits the same cache entry. The build is
@@ -243,22 +434,5 @@ edited, so a new key) took 26 s; two such builds racing on the same key took
 53 s each. These are numbers from one developer machine, not from a CI
 runner; the `ubuntu-24.04` runner's time has not been measured.
 
-Only the three binaries (about 1.4 MB) are kept per key; the build's
+Only the binaries are kept per key; the build's
 `target/` directory is deleted after the copy.
-
-## aiken-lms: the baseline's measured costs
-
-The baseline (`baseline/program.flat.hex`, 1,852 bytes of flat) evaluated by
-the judge (`uplc` 1.1.24, the 350 pinned mainnet parameters), as
-`judge/harness/tests/lms_iface.rs` asserts:
-
-| Case | Result | cpu | mem |
-|---|---|---|---|
-| `rfc[0]` (RFC 8554 Appendix F TC1, L=2) | 170 | 35,688,156,628 | 43,590,653 |
-| `rfc[1]` (TC2, L=2) | 100 | 21,818,066,178 | 28,901,710 |
-| workload, seed 1000 (64 cases): mean | | 3,383,128,596.2 | 6,436,212.7 |
-| workload, seed 1000: max | | 3,878,718,848 | 6,993,123 |
-
-The two RFC vectors cost more than one transaction allows (10,000,000,000
-cpu) but stay under the evaluation cap; they are verify cases only, never
-workload.

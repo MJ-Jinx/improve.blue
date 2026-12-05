@@ -1,13 +1,72 @@
 # Why this challenge matters, shown on the public site (#101). The site is
-# public: write to be published. Every value below describes the kit's toy
-# and ends in the marker; rewrite all of it for a real challenge.
+# public: write to be published.
 
-one_line = "Make a toy Plutus V3 program that adds two Data integers cheaper to run on Cardano mainnet. [KIT-TOY]"
+one_line = "Verify LMS (RFC 8554) hash-based signatures in a Plutus V3 script as cheaply as possible."
 
-stakes = "This is the UPLC kit's toy: it exists to show the judge working, not to matter. A real challenge says here why a cheaper script is worth having. [KIT-TOY]"
+stakes = "LMS is a stateful post-quantum signature scheme built only on SHA-256 (RFC 8554, NIST SP 800-208). A Plutus V3 script can verify it today, so funds on Cardano mainnet can already be locked behind a post-quantum key, with no hard fork. CIP-0206 leaves stateful schemes out. What holds this back is cost: a plain verifier spends about a third of one transaction's CPU budget on each signature, and every saving lowers the fee of every such spend."
 
-why_this_instance = "The toy's cases are two Data integers in [−2^62, 2^62); every case costs the same, so the score measures one program shape. [KIT-TOY]"
+why_this_instance = "One parameter set, the smallest useful one: HSS with a single level (L = 1), LMS_SHA256_M32_H10 and LMOTS_SHA256_N32_W4. One key signs 1,024 times; the public key is 60 bytes and a signature 2,512 bytes. The score is the mean cost of verifying 64 fresh signatures at random leaves of a fresh key; it says nothing about other parameter sets or about deeper hierarchies."
 
 cautions = [
-  "The fee counts one run of the program with its arguments, not a whole transaction or a validator's ScriptContext. [KIT-TOY]",
+  "Statefulness is the user's risk: signing two transactions at one index leaks a one-time key.",
+  "The score is the fee of running the script alone (execution plus its reference-script bytes); the wrapper fee is reported, not ranked.",
+  "Run-time node limits on oversized integers and bytestrings are checked only by the Haskell differential at Accept (THREAT_MODEL.md).",
 ]
+
+sources = [
+  "https://www.rfc-editor.org/rfc/rfc8554",
+  "NIST SP 800-208, Recommendation for Stateful Hash-Based Signature Schemes: https://doi.org/10.6028/NIST.SP.800-208",
+  "https://github.com/cardano-foundation/CIPs/pull/1300",
+  "CPS-0027 (Cardano Problem Statement, cardano-foundation/CIPs)",
+  "CPS-0030 (Cardano Problem Statement, cardano-foundation/CIPs)",
+  "https://github.com/Ryun1/auto-research-challenge-builder/issues/122",
+]
+
+# [[metrics]] enabled in Task 15 with cb 0.2.0
+# [[metrics]]
+# key = "fee_ratio"
+# label = "Fee ratio vs the reference"
+# unit = "×"
+# better = "higher"
+#
+# [[metrics]]
+# key = "script_bytes"
+# label = "Script size"
+# unit = "bytes"
+# better = "lower"
+#
+# [[metrics]]
+# key = "cpu_mean"
+# label = "CPU per signature (mean)"
+# unit = "steps"
+# better = "lower"
+#
+# [[metrics]]
+# key = "mem_mean"
+# label = "Memory per signature (mean)"
+# unit = "units"
+# better = "lower"
+#
+# [[metrics]]
+# key = "cpu_max"
+# label = "CPU, worst signature"
+# unit = "steps"
+# better = "lower"
+#
+# [[metrics]]
+# key = "mem_max"
+# label = "Memory, worst signature"
+# unit = "units"
+# better = "lower"
+#
+# [[metrics]]
+# key = "fits_tx"
+# label = "Fits one transaction"
+# unit = ""
+# better = ""
+#
+# [[metrics]]
+# key = "fidelity_wrapper_fee"
+# label = "Fee inside the example validator"
+# unit = "lovelace"
+# better = "lower"
