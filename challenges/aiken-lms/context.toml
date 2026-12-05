@@ -23,7 +23,7 @@ sources = [
   "https://github.com/Ryun1/auto-research-challenge-builder/issues/122",
 ]
 
-# Display fields for the redesigned site (cb >= 0.3.0; docs/site.md, "Display fields in
+# Display fields for the redesigned site (cb >= 0.4.0 for links; docs/site.md, "Display fields in
 # context.toml"). Published: write to be read by anyone.
 
 name = "LMS"
