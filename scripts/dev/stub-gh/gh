@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# A stand-in for gh, for scripts/dev/rehearse.sh and scripts/test/ci-scripts.test.sh.
+# Put its directory first on PATH and set STUB_DIR. It never touches the network.
+#
+# Every call is appended to $STUB_DIR/gh.log as one line, "gh <arguments>". It answers:
+#   pr comment N --body-file F    copies F to $STUB_DIR/comment-N-<k>.md (k = 1, 2, ...)
+#   pr close N --comment C        writes C to $STUB_DIR/closed-N
+#   pr view N --json FIELDS       prints $STUB_DIR/pr-N.json (exit 1 if there is none)
+#   api -X GET repos/*/pulls ...  prints $STUB_DIR/pulls.json
+#   api --paginate repos/*/actions/workflows/submission.yml/runs...
+#                                 prints $STUB_DIR/runs.txt (one run id per line, as --jq would)
+#   workflow run accept.yml ...   only logged
+# Anything else exits 99 with "stub gh: unexpected call".
+set -euo pipefail
+
+dir=${STUB_DIR:?stub gh: STUB_DIR is not set}
+printf 'gh %s\n' "$*" >>"$dir/gh.log"
+
+unexpected() {
+  printf 'stub gh: unexpected call: gh %s\n' "$*" >&2
+  exit 99
+}
+number() { # number <arg>: a PR number, or the call is unexpected
+  case $1 in '' | *[!0-9]*) return 1 ;; esac
+}
+
+case "${1:-} ${2:-}" in
+  "pr comment")
+    [ $# -eq 5 ] && [ "$4" = --body-file ] && number "$3" || unexpected "$@"
+    k=1
+    while [ -e "$dir/comment-$3-$k.md" ]; do k=$((k + 1)); done
+    cp "$5" "$dir/comment-$3-$k.md"
+    ;;
+  "pr close")
+    [ $# -eq 5 ] && [ "$4" = --comment ] && number "$3" || unexpected "$@"
+    printf '%s\n' "$5" >"$dir/closed-$3"
+    ;;
+  "pr view")
+    [ $# -eq 5 ] && [ "$4" = --json ] && number "$3" || unexpected "$@"
+    if [ ! -f "$dir/pr-$3.json" ]; then
+      echo "stub gh: no $dir/pr-$3.json" >&2
+      exit 1
+    fi
+    cat "$dir/pr-$3.json"
+    ;;
+  "api -X")
+    [ "${3:-}" = GET ] || unexpected "$@"
+    case ${4:-} in
+      repos/*/pulls) cat "$dir/pulls.json" ;;
+      *) unexpected "$@" ;;
+    esac
+    ;;
+  "api --paginate")
+    case ${3:-} in
+      repos/*/actions/workflows/submission.yml/runs*) cat "$dir/runs.txt" ;;
+      *) unexpected "$@" ;;
+    esac
+    ;;
+  "workflow run")
+    [ "${3:-}" = accept.yml ] || unexpected "$@"
+    ;;
+  *) unexpected "$@" ;;
+esac

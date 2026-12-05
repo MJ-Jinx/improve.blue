@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# A stand-in for cb, for scripts/test/ci-scripts.test.sh only. It records every call in
+# $FAKE/cb.log and answers from files in $FAKE:
+#   gate     copies $FAKE/gate-out.json to --json (exit 1 unless its .ok is true)
+#   score    copies $FAKE/score-<k>.json (k-th call) or $FAKE/score.json to --out;
+#            writes the environment it saw to $FAKE/score-env
+#   record   copies each --run file to $FAKE/run-<k>.json, appends a line to
+#            challenges/<slug>/results.jsonl and prints $FAKE/decision.json
+#   comment  prints "BODY <its arguments>"
+#   pending  prints $FAKE/pending-<slug>.json
+#   work     writes work/<slug>/program.flat.hex from $FAKE/program.hex
+set -euo pipefail
+F=${FAKE:?fake cb: FAKE is not set}
+printf '%s\n' "$*" >>"$F/cb.log"
+cmd=${1:-}
+shift || true
+case $cmd in
+  gate)
+    json=gate.json out=submission
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --json) json=$2 && shift ;;
+        --out) out=$2 && shift ;;
+      esac
+      shift
+    done
+    [ ! -f "$F/gate-out.json" ] || cp "$F/gate-out.json" "$json"
+    mkdir -p "$out"
+    [ "$(jq -r '.ok == true' "$json")" = true ]
+    ;;
+  score)
+    out=score.json
+    while [ $# -gt 0 ]; do
+      [ "$1" != --out ] || out=$2
+      shift
+    done
+    printf 'CB_UPLC_CACHE=%s\ncore=%s\n' "${CB_UPLC_CACHE-unset}" "$(ulimit -c)" >"$F/score-env"
+    k=$(($(cat "$F/score-calls" 2>/dev/null || echo 0) + 1))
+    echo "$k" >"$F/score-calls"
+    src=$F/score-$k.json
+    [ -f "$src" ] || src=$F/score.json
+    [ -f "$src" ] || exit 1
+    cp "$src" "$out"
+    ;;
+  record)
+    slug=$1
+    shift
+    k=0 stage=''
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --run) k=$((k + 1)) && cp "$2" "$F/run-$k.json" && shift ;;
+        --stage) stage=$2 && shift ;;
+      esac
+      shift
+    done
+    printf '{"stage":"%s","n":%s}\n' "$stage" "$(wc -l <"$F/cb.log" | tr -d ' ')" >>"challenges/$slug/results.jsonl"
+    cat "$F/decision.json"
+    ;;
+  comment) printf 'BODY %s\n' "$*" ;;
+  pending) cat "$F/pending-$1.json" ;;
+  work)
+    mkdir -p "work/$1"
+    cp "$F/program.hex" "work/$1/program.flat.hex"
+    ;;
+  *) exit 98 ;;
+esac

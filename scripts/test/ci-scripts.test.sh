@@ -1,0 +1,1048 @@
+#!/usr/bin/env bash
+# Unit tests for scripts/ci/ and the stub gh (scripts/dev/stub-gh/gh).
+# No network, no real cb and no judge: gh is the stub, cb is
+# scripts/test/fixtures/ci/fake-cb, the judge's binaries are small shell scripts,
+# and origin is a local bare repository. Runs on macOS bash 3.2 and Linux bash 5.
+#
+#   bash scripts/test/ci-scripts.test.sh [name-filter]
+#
+# The end-to-end check with the real cb and judge is scripts/dev/rehearse.sh.
+set -euo pipefail
+
+HERE=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
+CI=$ROOT/scripts/ci
+STUB=$ROOT/scripts/dev/stub-gh
+FAKE_CB=$ROOT/scripts/test/fixtures/ci/fake-cb
+FILTER=${1:-}
+
+BASE=$(mktemp -d "${TMPDIR:-/tmp}/ci-scripts-test.XXXXXX")
+trap 'rm -rf "$BASE"' EXIT
+
+# Nothing from the caller's environment steers the scripts under test.
+unset GITHUB_ACTIONS GITHUB_OUTPUT RUNNER_TEMP CB_REHEARSAL CB_UPLC_CACHE STUB_DIR FAKE \
+  BASELINE PR HEAD_SHA AUTHOR LOGIN LOGIN_ID ARTIFACTS CONCLUSION SLUG ID STAGE LANDING BY \
+  BY_ID RUNS DIFFERENTIAL SHA REPO HEAD_OWNER HEAD_BRANCH BASE_REF ACTOR CAP
+export PATH="$STUB:$PATH"
+# Never the real gh: every gh call here must reach the stub.
+if [ "$(command -v gh || true)" != "$STUB/gh" ] || [ ! -x "$STUB/gh" ]; then
+  echo "FAIL setup: $STUB/gh is missing or not first on PATH; refusing to run against a real gh"
+  exit 1
+fi
+export CB_BIN=$FAKE_CB
+# Commits made by the tests have an identity; the scripts' own commits must set theirs.
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=$BASE/gitconfig
+printf '[user]\n\tname = tester\n\temail = tester@example.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n[commit]\n\tgpgsign = false\n' >"$GIT_CONFIG_GLOBAL"
+
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+PASSES=0
+FAILS=0
+ok() {
+  printf 'ok %s\n' "$1"
+  PASSES=$((PASSES + 1))
+}
+fail() {
+  printf 'FAIL %s: %s\n' "$1" "$2"
+  FAILS=$((FAILS + 1))
+}
+# run_test <name>: runs test_<name> under set -e in a subshell, in a fresh directory. The
+# subshell is a plain command, never part of a condition: bash ignores set -e inside a
+# condition, and a command substitution does not inherit it.
+run_test() {
+  local name=$1 d rc
+  case $name in *"$FILTER"*) ;; *) return 0 ;; esac
+  d=$BASE/$name
+  mkdir -p "$d"
+  set +e
+  (
+    cd "$d" || exit 1
+    set -e
+    "test_$name"
+  ) >"$d.out" 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ]; then
+    ok "$name"
+  else
+    fail "$name" "$(tail -n 15 "$d.out")"
+  fi
+}
+
+# expect <what> <command...>: the command must succeed.
+expect() {
+  local what=$1
+  shift
+  "$@" || {
+    echo "expected: $what"
+    return 1
+  }
+}
+has() { grep -q -- "$2" "$1" 2>/dev/null; }
+hasnt() { ! grep -q -- "$2" "$1" 2>/dev/null; }
+
+# stub_dir: a fresh $STUB_DIR in the current directory.
+stub_dir() {
+  mkdir -p stub
+  STUB_DIR=$PWD/stub
+  export STUB_DIR
+}
+# fake_dir: a fresh $FAKE in the current directory.
+fake_dir() {
+  mkdir -p fake
+  FAKE=$PWD/fake
+  export FAKE
+}
+
+# origin_repo: ./origin.git (bare) holding challenges/toy (patch mode) on main, and a
+# clone ./seed to make commits in. Prints nothing.
+origin_repo() {
+  git init -q --bare origin.git
+  git clone -q origin.git seed 2>/dev/null
+  (
+    cd seed
+    mkdir -p challenges/toy/submissions
+    printf '[challenge]\nslug = "toy"\nstatus = "open"\n\n[submissions]\nmode = "patch"\nbase = "baseline"\n' \
+      >challenges/toy/challenge.toml
+    : >challenges/toy/results.jsonl
+    git add -A
+    git commit -q -m init
+    git push -q origin HEAD:main
+  )
+}
+# runner_clone <dir>: a fresh full clone of ./origin.git at main.
+runner_clone() { git clone -q origin.git "$1"; }
+# origin_log <format>: the last commit on origin's main, in that format.
+origin_log() { git --git-dir=origin.git log -1 --format="$1" main; }
+
+# ---------------------------------------------------------------- lib.sh
+
+test_out_refuses_a_newline() {
+  printf 'pre=1\n' >outputs.env
+  cp outputs.env before
+  if (. "$CI/lib.sh" && out slug "$RE_SLUG" $'x\nok=true') >log 2>&1; then
+    echo "out accepted a value with a newline"
+    return 1
+  fi
+  expect "outputs.env unchanged" cmp -s outputs.env before
+  expect "an ::error:: line" has log '^::error::'
+  expect "the value is not echoed" hasnt log 'ok=true'
+}
+
+test_out_accepts_a_slug() {
+  (. "$CI/lib.sh" && out slug "$RE_SLUG" aiken-lms) >log 2>&1
+  expect "slug=aiken-lms in ./outputs.env" has outputs.env '^slug=aiken-lms$'
+  (export GITHUB_OUTPUT=$PWD/gh-out && . "$CI/lib.sh" && out ok "$RE_FLAG" true) >log 2>&1
+  expect "ok=true in \$GITHUB_OUTPUT" has gh-out '^ok=true$'
+}
+
+test_out_refuses_what_its_regex_refuses() {
+  local v
+  for v in '' 'Aiken' '-x' 'a b' "$(printf 'a\rb')" 'a=b'; do
+    if (. "$CI/lib.sh" && out slug "$RE_SLUG" "$v") >log 2>&1; then
+      echo "accepted slug '$v'"
+      return 1
+    fi
+  done
+  if (. "$CI/lib.sh" && out 'k=v' "$RE_SLUG" ok) >log 2>&1; then
+    echo "accepted a key with '='"
+    return 1
+  fi
+  expect "nothing written" test ! -s outputs.env
+}
+
+test_regexes_are_the_global_constraints() {
+  (
+    . "$CI/lib.sh"
+    [ "$RE_SLUG" = '^[a-z0-9][a-z0-9-]{0,62}$' ] && [ "$RE_ID" = '^[a-z0-9][a-z0-9-]{2,62}$' ] &&
+      [ "$RE_LOGIN" = '^[A-Za-z0-9-]{1,39}$' ] && [ "$RE_NUM" = '^[0-9]{1,12}$' ] &&
+      [ "$RE_SHA" = '^[0-9a-f]{40}$' ] && [ "$RE_STAGE" = '^(baseline|promotion)$' ] &&
+      [ "$RE_FLAG" = '^(true|false)$' ]
+  ) || {
+    echo "a regex differs from the plan's Global Constraints"
+    return 1
+  }
+  (. "$CI/lib.sh" && valid ryun1-x "$RE_ID" && ! valid ab "$RE_ID" && valid "$A" "$RE_SHA" &&
+    ! valid "${A}a" "$RE_SHA" && valid 1234567890 "$RE_NUM" && ! valid 1234567890123 "$RE_NUM") || {
+    echo "valid() disagrees with a regex"
+    return 1
+  }
+}
+
+test_cb_runs_cb_bin() {
+  fake_dir
+  (. "$CI/lib.sh" && cb comment --gate x) >log
+  expect "fake cb was called" has fake/cb.log '^comment --gate x$'
+}
+
+# push_main: ./job is a clone of origin; the build functions below commit there.
+pm_setup() {
+  origin_repo
+  runner_clone job
+}
+pm_build_adds() {
+  echo "$1" >>challenges/toy/results.jsonl
+  git add challenges/toy/results.jsonl
+  bot commit -q -m "results: $1 [skip actions]"
+}
+b_one() { pm_build_adds one; }
+b_nothing() { nothing_to_push; }
+# A command failing with status 2 is not "nothing to push", and the rest never runs.
+b_fails() {
+  sh -c 'exit 2'
+  pm_build_adds never
+}
+# First attempt: a rival pushes between our fetch and our push.
+b_race() {
+  if [ ! -e ../raced ]; then
+    : >../raced
+    (cd ../rival && pm_build_adds rival && git push -q origin HEAD:main)
+  fi
+  echo x >>../builds
+  pm_build_adds ours
+}
+# pm_run <build-fn>: push_main in ./job, as the scripts call it; prints its status.
+pm_run() {
+  set +e
+  (cd job && . "$CI/lib.sh" && push_main "$1") >log 2>&1
+  echo $?
+  set -e
+}
+
+test_push_main_pushes() {
+  pm_setup
+  local rc
+  rc=$(pm_run b_one)
+  expect "push_main returned 0 (got $rc)" test "$rc" = 0
+  expect "origin has the commit" test "$(origin_log %s)" = "results: one [skip actions]"
+  expect "committed as cb-bot" test "$(origin_log '%cn <%ce>')" = "cb-bot <cb-bot@users.noreply.github.com>"
+}
+
+test_push_main_nothing_to_push() {
+  pm_setup
+  local rc before
+  before=$(origin_log %H)
+  rc=$(pm_run b_nothing)
+  expect "push_main returned 2 (got $rc)" test "$rc" = 2
+  expect "origin unchanged" test "$(origin_log %H)" = "$before"
+}
+
+test_push_main_aborts_on_a_failing_command() {
+  pm_setup
+  local rc before
+  before=$(origin_log %H)
+  rc=$(pm_run b_fails)
+  expect "push_main returned 1 (got $rc)" test "$rc" = 1
+  expect "origin unchanged" test "$(origin_log %H)" = "$before"
+  expect "no retry after an abort" test "$(grep -c 'attempt' log)" = 0
+}
+
+test_push_main_rebuilds_after_a_lost_race() {
+  pm_setup
+  runner_clone rival
+  local rc
+  rc=$(pm_run b_race)
+  expect "push_main returned 0 (got $rc)" test "$rc" = 0
+  expect "two builds" test "$(wc -l <builds | tr -d ' ')" = 2
+  expect "ours on top of the rival's" test "$(git --git-dir=origin.git log --format=%s -2 main | tr '\n' '|')" = "results: ours [skip actions]|results: rival [skip actions]|"
+  expect "never a merge" test "$(git --git-dir=origin.git rev-list --merges main | wc -l | tr -d ' ')" = 0
+}
+
+# ---------------------------------------------------------------- stub gh
+
+test_stub_gh_answers_and_logs() {
+  stub_dir
+  echo body1 >b1
+  echo body2 >b2
+  gh pr comment 4 --body-file b1
+  gh pr comment 4 --body-file b2
+  expect "comment-4-1.md" cmp -s stub/comment-4-1.md b1
+  expect "comment-4-2.md" cmp -s stub/comment-4-2.md b2
+  gh pr close 4 --comment "bye"
+  expect "closed-4" has stub/closed-4 bye
+  echo '{"state":"OPEN"}' >stub/pr-4.json
+  expect "pr view prints pr-4.json" test "$(gh pr view 4 --json state,headRefOid,baseRefName)" = '{"state":"OPEN"}'
+  echo '[]' >stub/pulls.json
+  expect "api pulls" test "$(gh api -X GET repos/o/r/pulls -f state=open)" = '[]'
+  printf '1\n2\n' >stub/runs.txt
+  expect "api runs" test "$(gh api --paginate 'repos/o/r/actions/workflows/submission.yml/runs?actor=a' --jq x | wc -l | tr -d ' ')" = 2
+  gh workflow run accept.yml --ref main -R o/r
+  expect "workflow run logged" has stub/gh.log '^gh workflow run accept.yml --ref main -R o/r$'
+  local rc=0
+  gh repo delete o/r >log 2>&1 || rc=$?
+  expect "anything else exits 99 (got $rc)" test "$rc" = 99
+  expect "and says so" has log 'stub gh: unexpected call'
+  expect "every call logged" test "$(wc -l <stub/gh.log | tr -d ' ')" = 8
+}
+
+# ---------------------------------------------------------------- resolve-pr.sh
+
+# resolve: runs resolve-pr.sh for alice:feature at $A; outputs in ./out.
+resolve() {
+  REPO=o/r HEAD_OWNER=alice HEAD_BRANCH=feature HEAD_SHA=$A GITHUB_OUTPUT=$PWD/out \
+    "$CI/resolve-pr.sh" >log 2>&1
+}
+pull() { # pull <number> <sha> <login> <id>
+  printf '{"number":%s,"head":{"sha":"%s"},"base":{"ref":"main"},"user":{"login":"%s","id":%s}}' "$@"
+}
+
+test_resolve_finds_one_pr() {
+  stub_dir
+  printf '[%s]\n' "$(pull 7 "$A" alice 42)" >stub/pulls.json
+  expect "exit 0" resolve
+  expect "pr=7" has out '^pr=7$'
+  expect "login=alice" has out '^login=alice$'
+  expect "login_id=42" has out '^login_id=42$'
+  expect "sha" has out "^sha=$A\$"
+  expect "the API asked for open PRs into main from alice:feature" \
+    has stub/gh.log '^gh api -X GET repos/o/r/pulls -f state=open -f base=main -f head=alice:feature --paginate$'
+}
+
+test_resolve_reads_every_page() {
+  stub_dir
+  printf '[%s]\n[%s]\n' "$(pull 6 "$B" alice 42)" "$(pull 7 "$A" alice 42)" >stub/pulls.json
+  expect "exit 0" resolve
+  expect "pr=7 from page 2" has out '^pr=7$'
+}
+
+test_resolve_zero_is_a_notice() {
+  stub_dir
+  echo '[]' >stub/pulls.json
+  expect "exit 0" resolve
+  expect "a notice" has log '^::notice::'
+  expect "no outputs" test ! -s out
+}
+
+test_resolve_two_dies() {
+  stub_dir
+  printf '[%s,%s]\n' "$(pull 7 "$A" alice 42)" "$(pull 8 "$A" alice 42)" >stub/pulls.json
+  if resolve; then
+    echo "two PRs at one head did not fail"
+    return 1
+  fi
+  expect "an error" has log '^::error::'
+  expect "no outputs" test ! -s out
+}
+
+test_resolve_ignores_another_head_sha() {
+  stub_dir
+  printf '[%s,%s]\n' "$(pull 8 "$B" alice 42)" "$(pull 7 "$A" alice 42)" >stub/pulls.json
+  expect "exit 0" resolve
+  expect "pr=7 only" test "$(grep -c '^pr=' out)" = 1
+  expect "pr=7" has out '^pr=7$'
+}
+
+test_resolve_refuses_a_bad_login() {
+  stub_dir
+  printf '[%s]\n' "$(pull 7 "$A" 'a b' 42)" >stub/pulls.json
+  if resolve; then
+    echo "a login with a space was accepted"
+    return 1
+  fi
+  expect "no login output" hasnt out '^login='
+  expect "the login is not echoed" hasnt log 'a b'
+}
+
+test_resolve_refuses_a_bad_head_sha_env() {
+  stub_dir
+  echo '[]' >stub/pulls.json
+  if REPO=o/r HEAD_OWNER=alice HEAD_BRANCH=feature HEAD_SHA=nope GITHUB_OUTPUT=$PWD/out \
+    "$CI/resolve-pr.sh" >log 2>&1; then
+    echo "a malformed HEAD_SHA was accepted"
+    return 1
+  fi
+  expect "no API call" test ! -e stub/gh.log
+}
+
+# ---------------------------------------------------------------- daily-cap.sh
+
+test_daily_cap_under_the_cap() {
+  stub_dir
+  printf '1\n2\n3\n' >stub/runs.txt
+  REPO=o/r ACTOR=alice CAP=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+  expect "capped=false" has out '^capped=false$'
+  expect "no gate.json" test ! -e gate.json
+  expect "asked for submission.yml runs by alice" has stub/gh.log 'submission.yml/runs?actor=alice&created=>='
+}
+
+test_daily_cap_over_the_cap() {
+  stub_dir
+  seq 1 11 >stub/runs.txt
+  REPO=o/r ACTOR=alice CAP=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+  expect "capped=true" has out '^capped=true$'
+  expect "gate.json refuses" test "$(jq -r '.ok' gate.json)" = false
+  expect "names the cap" has gate.json 'daily cap: alice started 11 Submission runs'
+}
+
+# ---------------------------------------------------------------- gate.sh
+
+# gate_repo: origin with a PR 5 head at refs/pull/5/head; ./job is main's checkout.
+gate_repo() {
+  origin_repo
+  (
+    cd seed
+    git checkout -q -b pr
+    echo p >challenges/toy/submissions/alice-x.patch
+    git add -A
+    git commit -q -m pr
+    git push -q origin HEAD:refs/pull/5/head
+  )
+  runner_clone job
+  PRHEAD=$(git --git-dir=origin.git rev-parse refs/pull/5/head)
+}
+run_gate() { # run_gate <base-ref> <head-sha>; outputs in job/outputs.env
+  (cd job && BASE_REF=$1 PR=5 HEAD_SHA=$2 AUTHOR=alice "$CI/gate.sh") >log 2>&1
+}
+
+test_gate_outputs_ok_slug_base() {
+  gate_repo
+  fake_dir
+  printf '{"ok":true,"slug":"toy","submission":"alice-x","tree":"t","head":"%s","errors":[]}\n' "$PRHEAD" >fake/gate-out.json
+  expect "exit 0" run_gate main "$PRHEAD"
+  local base
+  base=$(git -C job rev-parse HEAD)
+  expect "ok=true" has job/outputs.env '^ok=true$'
+  expect "slug=toy" has job/outputs.env '^slug=toy$'
+  expect "base=main's tip" has job/outputs.env "^base=$base\$"
+  expect "cb gate on main's tip with --actor" has fake/cb.log \
+    "^gate --base $base --head $PRHEAD --actor alice --out submission --json gate.json\$"
+  expect "the summary line" has log '^{"ok":true,"slug":"toy"'
+}
+
+test_gate_refusal_has_no_slug() {
+  gate_repo
+  fake_dir
+  printf '{"ok":false,"slug":"toy","errors":["no"]}\n' >fake/gate-out.json
+  expect "exit 0" run_gate main "$PRHEAD"
+  expect "ok=false" has job/outputs.env '^ok=false$'
+  expect "no slug" hasnt job/outputs.env '^slug='
+}
+
+test_gate_refuses_a_base_other_than_main() {
+  gate_repo
+  fake_dir
+  if run_gate Main "$PRHEAD"; then
+    echo "base Main accepted"
+    return 1
+  fi
+  expect "cb never ran" test ! -e fake/cb.log
+  expect "no outputs" test ! -e job/outputs.env
+}
+
+test_gate_refuses_a_head_that_moved() {
+  gate_repo
+  fake_dir
+  if run_gate main "$A"; then
+    echo "a head other than refs/pull/5/head accepted"
+    return 1
+  fi
+  expect "cb never ran" test ! -e fake/cb.log
+}
+
+test_gate_refuses_a_forged_slug() {
+  gate_repo
+  fake_dir
+  jq -n '{ok: true, slug: "x\nok=true", errors: []}' >fake/gate-out.json
+  if run_gate main "$PRHEAD"; then
+    echo "a slug with a newline accepted"
+    return 1
+  fi
+  expect "no ok output at all" hasnt job/outputs.env '^ok='
+}
+
+# ---------------------------------------------------------------- score.sh
+
+test_score_modes() {
+  fake_dir
+  mkdir -p gate/submission
+  echo '{"status":"valid","value":1.5,"reason":null}' >fake/score.json
+  "$CI/score.sh" pr toy gate/submission >log 2>&1
+  local sb=''
+  [ "$(uname -s)" != Linux ] || sb=' --sandbox'
+  expect "pr" has fake/cb.log "^score toy --submission gate/submission$sb --out score.json\$"
+  "$CI/score.sh" baseline toy '' >log 2>&1
+  expect "baseline" has fake/cb.log "^score toy --baseline$sb --out score.json\$"
+  "$CI/score.sh" promotion toy alice-x >log 2>&1
+  expect "promotion" has fake/cb.log "^score toy --id alice-x --against-record$sb --out score.json\$"
+  expect "prints the summary" has log '^{"status":"valid","value":1.5,"reason":null}$'
+  expect "no core dumps" has fake/score-env '^core=0$'
+}
+
+test_score_retries_infra_failed_once() {
+  fake_dir
+  echo '{"status":"infra_failed","value":null,"reason":"x"}' >fake/score-1.json
+  echo '{"status":"valid","value":2,"reason":null}' >fake/score-2.json
+  "$CI/score.sh" promotion toy alice-x >log 2>&1
+  expect "scored twice" test "$(cat fake/score-calls)" = 2
+  expect "the second claim stands" test "$(jq -r .status score.json)" = valid
+  rm -f fake/score-calls
+  echo '{"status":"infra_failed","value":null,"reason":"x"}' >fake/score.json
+  rm fake/score-1.json fake/score-2.json
+  mkdir -p gate/submission
+  "$CI/score.sh" pr toy gate/submission >log 2>&1
+  expect "a PR score is not retried" test "$(cat fake/score-calls)" = 1
+}
+
+test_score_fails_only_without_score_json() {
+  fake_dir
+  echo '{"status":"rejected","value":null,"reason":"verify failed"}' >fake/score.json
+  expect "a rejection exits 0" "$CI/score.sh" baseline toy
+  rm fake/score.json
+  if "$CI/score.sh" baseline toy >log 2>&1; then
+    echo "no score.json and exit 0"
+    return 1
+  fi
+}
+
+test_score_refuses_bad_arguments() {
+  fake_dir
+  local args
+  for args in 'pr toy' 'pr toy --x' 'promotion toy AB' 'promotion toy' 'baseline Toy' 'verify toy' 'baseline toy x'; do
+    # shellcheck disable=SC2086 # split on purpose
+    if "$CI/score.sh" $args >log 2>&1; then
+      echo "accepted: $args"
+      return 1
+    fi
+  done
+  expect "cb never ran" test ! -e fake/cb.log
+}
+
+test_score_cache_is_under_runner_temp_on_a_runner() {
+  fake_dir
+  echo '{"status":"valid","value":1,"reason":null}' >fake/score.json
+  mkdir rt
+  GITHUB_ACTIONS=true RUNNER_TEMP=$PWD/rt CB_UPLC_CACHE=/elsewhere "$CI/score.sh" baseline toy >log 2>&1
+  expect "CB_UPLC_CACHE under RUNNER_TEMP" has fake/score-env "^CB_UPLC_CACHE=$PWD/rt/"
+}
+
+# ---------------------------------------------------------------- land.sh
+
+# land_repo: origin with PR 5 adding challenges/toy/submissions/alice-x.patch; ./job is the
+# Comment job's checkout; ./art holds the Submission run's artifacts.
+land_repo() {
+  gate_repo
+  stub_dir
+  fake_dir
+  mkdir -p art/gate art/score
+  printf '{"state":"OPEN","headRefOid":"%s","baseRefName":"main"}\n' "$PRHEAD" >stub/pr-5.json
+  gate_json true >art/gate/gate.json
+  cp art/gate/gate.json fake/gate-out.json
+  echo '{"status":"valid","value":1.0}' >art/score/score.json
+  echo '{"entry":{"status":"valid_not_promoted"},"remove":null}' >fake/decision.json
+}
+gate_json() { # gate_json <ok>
+  printf '{"ok":%s,"slug":"toy","submission":"alice-x","patch_sha":"%s","tree":"%s","head":"%s","errors":[]}\n' \
+    "$1" "$B" "$A" "$PRHEAD"
+}
+run_land() {
+  (cd job && PR=5 HEAD_SHA=$PRHEAD LOGIN=alice LOGIN_ID=7 ARTIFACTS=$PWD/../art CONCLUSION=success \
+    "$CI/land.sh") >log 2>&1
+}
+
+test_land_lands_a_verified_patch() {
+  land_repo
+  expect "exit 0" run_land
+  expect "subject" test "$(origin_log %s)" = "submission: toy/alice-x (PR #5)"
+  expect "author" test "$(origin_log '%an <%ae>')" = "alice <7+alice@users.noreply.github.com>"
+  expect "committer" test "$(origin_log '%cn <%ce>')" = "cb-bot <cb-bot@users.noreply.github.com>"
+  expect "trailers" test "$(origin_log '%(trailers:key=Submitted-by,valueonly)|%(trailers:key=Submitted-by-id,valueonly)|%(trailers:key=PR,valueonly)' | tr -d '\n')" = "alice|7|5"
+  expect "the patch is on main" git --git-dir=origin.git cat-file -e main:challenges/toy/submissions/alice-x.patch
+  expect "the results line is in the same commit" test "$(git --git-dir=origin.git diff --name-only main~1 main | tr '\n' ' ')" = "challenges/toy/results.jsonl challenges/toy/submissions/alice-x.patch "
+  expect "re-gated on main's tip with --actor" has fake/cb.log "--head $PRHEAD --actor alice --out "
+  expect "recorded at stage pr" has fake/cb.log "^record toy --stage pr --gate .* --commit $PRHEAD --by alice --by-id 7 --pr 5 --at "
+  expect "one comment with the entry" has stub/comment-5-1.md '--entry'
+  expect "only one comment" test ! -e stub/comment-5-2.md
+  local short
+  short=$(git --git-dir=origin.git rev-parse --short main)
+  expect "closed with the landing message" test "$(cat stub/closed-5)" = "Landed on main as $short. Accept scores it twice more against the record and runs the Haskell differential; the verdict appears in results.jsonl and on the site."
+}
+
+test_land_records_a_rejected_attempt_without_landing() {
+  land_repo
+  echo '{"entry":{"status":"rejected"},"remove":null}' >fake/decision.json
+  expect "exit 0" run_land
+  expect "results-only subject" test "$(origin_log %s)" = "results: PR #5 toy/alice-x rejected [skip actions]"
+  expect "author cb-bot" test "$(origin_log %an)" = cb-bot
+  if git --git-dir=origin.git cat-file -e main:challenges/toy/submissions/alice-x.patch 2>/dev/null; then
+    echo "a rejected patch landed"
+    return 1
+  fi
+  expect "a comment" test -e stub/comment-5-1.md
+  expect "not closed" test ! -e stub/closed-5
+}
+
+test_land_posts_the_gate_failure_when_gate_json_is_missing() {
+  land_repo
+  rm art/gate/gate.json
+  local before
+  before=$(origin_log %H)
+  expect "exit 0" run_land
+  expect "a comment" test -e stub/comment-5-1.md
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "comment rendered from a gate refusal" has fake/cb.log '^comment --gate '
+}
+
+test_land_posts_a_refusal_and_records_nothing() {
+  land_repo
+  gate_json false >art/gate/gate.json
+  local before
+  before=$(origin_log %H)
+  expect "exit 0" run_land
+  expect "the comment is the gate's" has stub/comment-5-1.md "BODY --gate $PWD/job/../art/gate/gate.json"
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "no record" hasnt fake/cb.log '^record'
+}
+
+test_land_posts_a_cap_refusal_without_a_head() {
+  land_repo
+  echo '{"ok":false,"errors":["daily cap: ..."]}' >art/gate/gate.json
+  expect "exit 0" run_land
+  expect "a comment" test -e stub/comment-5-1.md
+}
+
+test_land_dies_on_another_head() {
+  land_repo
+  sed "s/$PRHEAD/$A/" art/gate/gate.json >g && mv g art/gate/gate.json
+  if run_land; then
+    echo "a gate.json for another head was accepted"
+    return 1
+  fi
+  expect "no comment" test ! -e stub/comment-5-1.md
+}
+
+test_land_ignores_a_closed_pr() {
+  land_repo
+  printf '{"state":"CLOSED","headRefOid":"%s","baseRefName":"main"}\n' "$PRHEAD" >stub/pr-5.json
+  local before
+  before=$(origin_log %H)
+  expect "exit 0" run_land
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "no comment" test ! -e stub/comment-5-1.md
+}
+
+test_land_says_the_score_job_failed() {
+  land_repo
+  rm art/score/score.json
+  if run_land; then
+    echo "a missing score.json did not fail the job"
+    return 1
+  fi
+  expect "the sentence" has stub/comment-5-1.md '^The score job failed; see the Submission run. Push again or ask the maintainer to re-run it.$'
+  expect "no record" hasnt fake/cb.log '^record'
+}
+
+test_land_refusal_at_landing_is_the_only_comment() {
+  land_repo
+  gate_json false >fake/gate-out.json
+  local before
+  before=$(origin_log %H)
+  expect "exit 0" run_land
+  expect "one comment, the landing gate's" has stub/comment-5-1.md '^BODY --gate .*/land.json$'
+  expect "only one" test ! -e stub/comment-5-2.md
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "not closed" test ! -e stub/closed-5
+}
+
+test_land_aborts_when_the_landing_gate_disagrees() {
+  land_repo
+  sed "s/$A/$B/" fake/gate-out.json >g && mv g fake/gate-out.json # another tree
+  local before
+  before=$(origin_log %H)
+  if run_land; then
+    echo "a landing gate with another tree did not fail the job"
+    return 1
+  fi
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "no record" hasnt fake/cb.log '^record'
+}
+
+# ---------------------------------------------------------------- accept-plan.sh
+
+# plan_repo: origin where alice-x landed with trailers and bob-y without them.
+plan_repo() {
+  origin_repo
+  fake_dir
+  (
+    cd seed
+    echo a >challenges/toy/submissions/alice-x.patch
+    git add -A
+    git commit -q -m "submission: toy/alice-x (PR #5)" -m "Submitted-by: alice
+Submitted-by-id: 7
+PR: 5"
+    echo b >challenges/toy/submissions/bob-y.patch
+    git add -A
+    git commit -q -m "submission: toy/bob-y (PR #6)"
+    git push -q origin HEAD:main
+  )
+  runner_clone job
+}
+run_plan() { (cd job && "$CI/accept-plan.sh") >log 2>&1; }
+
+test_plan_picks_the_first_pending_id() {
+  plan_repo
+  echo '{"pending":["alice-x","bob-y"],"stuck":["carol-z"]}' >fake/pending-toy.json
+  expect "exit 0" run_plan
+  local landing
+  landing=$(git -C job log --format=%H -1 -- challenges/toy/submissions/alice-x.patch)
+  expect "slug" has job/outputs.env '^slug=toy$'
+  expect "id" has job/outputs.env '^id=alice-x$'
+  expect "stage" has job/outputs.env '^stage=promotion$'
+  expect "landing" has job/outputs.env "^landing=$landing\$"
+  expect "by" has job/outputs.env '^by=alice$'
+  expect "by_id" has job/outputs.env '^by_id=7$'
+  expect "pr" has job/outputs.env '^pr=5$'
+  expect "sha" has job/outputs.env "^sha=$(git -C job rev-parse HEAD)\$"
+  expect "stuck is a warning" has log '^::warning::.*carol-z'
+}
+
+test_plan_skips_an_id_without_trailers() {
+  plan_repo
+  echo '{"pending":["bob-y","alice-x"],"stuck":[]}' >fake/pending-toy.json
+  expect "exit 0" run_plan
+  expect "an error for bob-y" has log '^::error::.*bob-y'
+  expect "alice-x chosen" has job/outputs.env '^id=alice-x$'
+}
+
+test_plan_nothing_to_do() {
+  plan_repo
+  echo '{"pending":[],"stuck":[]}' >fake/pending-toy.json
+  expect "exit 0" run_plan
+  expect "no outputs" test ! -s job/outputs.env
+}
+
+test_plan_baseline() {
+  plan_repo
+  (cd job && BASELINE=toy "$CI/accept-plan.sh") >log 2>&1
+  expect "slug" has job/outputs.env '^slug=toy$'
+  expect "stage" has job/outputs.env '^stage=baseline$'
+  expect "sha" has job/outputs.env "^sha=$(git -C job rev-parse HEAD)\$"
+  expect "no id" hasnt job/outputs.env '^id='
+  echo '{"stage":"baseline","status":"baseline"}' >>job/challenges/toy/results.jsonl
+  rm job/outputs.env
+  if (cd job && BASELINE=toy "$CI/accept-plan.sh") >log 2>&1; then
+    echo "a second baseline was planned"
+    return 1
+  fi
+  if (cd job && BASELINE='toy
+x' "$CI/accept-plan.sh") >log 2>&1; then
+    echo "a malformed baseline slug was accepted"
+    return 1
+  fi
+  if (cd job && BASELINE=nope "$CI/accept-plan.sh") >log 2>&1; then
+    echo "a missing challenge was accepted"
+    return 1
+  fi
+}
+
+test_plan_refuses_a_shallow_clone() {
+  plan_repo
+  git clone -q --depth 1 "file://$PWD/origin.git" shallow
+  echo '{"pending":[],"stuck":[]}' >fake/pending-toy.json
+  if (cd shallow && "$CI/accept-plan.sh") >log 2>&1; then
+    echo "a shallow clone was accepted"
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------- accept-record.sh
+
+record_repo() {
+  plan_repo
+  mkdir -p runs/score-1 runs/score-2 diff
+  echo '{"slug":"toy","submission":"alice-x","status":"valid","value":2}' >runs/score-1/score.json
+  echo '{"slug":"toy","submission":"alice-x","status":"valid","value":2}' >runs/score-2/score.json
+  echo '{"ran":true,"ok":true,"detail":"260 cases agree"}' >diff/differential.json
+  echo '{"entry":{"status":"promoted"},"remove":null}' >fake/decision.json
+  LANDING=$(git -C job log --format=%H -1 -- challenges/toy/submissions/alice-x.patch)
+}
+run_record() { # run_record <stage>
+  local id=alice-x
+  [ "$1" = promotion ] || id=''
+  (cd job && SLUG=toy ID=$id STAGE=$1 LANDING=$LANDING BY=alice BY_ID=7 PR=5 RUNS=$PWD/../runs \
+    DIFFERENTIAL=$PWD/../diff/differential.json SHA=$(git rev-parse HEAD) SCORE_RESULT=success \
+    DIFFERENTIAL_RESULT=success "$CI/accept-record.sh") >log 2>&1
+}
+
+test_record_promotion() {
+  record_repo
+  expect "exit 0" run_record promotion
+  expect "subject" test "$(origin_log %s)" = "results: toy alice-x promotion promoted [skip actions]"
+  expect "cb record args" has fake/cb.log "^record toy --stage promotion --id alice-x --run .* --run .* --commit $LANDING --by alice --by-id 7 --pr 5 --at "
+  expect "claims passed as they were" test "$(jq -r .status fake/run-1.json)$(jq -r .status fake/run-2.json)" = validvalid
+}
+
+test_record_baseline() {
+  record_repo
+  echo '{"slug":"toy","submission":"baseline","status":"valid","value":1}' >runs/score-1/score.json
+  echo '{"entry":{"status":"baseline"},"remove":null}' >fake/decision.json
+  rm diff/differential.json
+  expect "exit 0" run_record baseline
+  expect "subject" test "$(origin_log %s)" = "results: toy baseline [skip actions]"
+  expect "cb record args" has fake/cb.log "^record toy --stage baseline --run .* --run .* --commit $(git -C job rev-parse HEAD~1) --by baseline --at "
+}
+
+test_record_synthesises_a_missing_run() {
+  record_repo
+  rm runs/score-2/score.json
+  expect "exit 0" run_record promotion
+  expect "run 2 is infra_failed" test "$(jq -r .status fake/run-2.json)" = infra_failed
+  expect "its reason" test "$(jq -r .reason fake/run-2.json)" = "score job 2 failed or timed out"
+  expect "its submission" test "$(jq -r .submission fake/run-2.json)" = alice-x
+  expect "its shape" test "$(jq -c '{slug, value, metrics}' fake/run-2.json)" = '{"slug":"toy","value":null,"metrics":{}}'
+}
+
+test_record_turns_valid_into_infra_failed_when_the_differential_disagrees() {
+  record_repo
+  echo '{"ran":true,"ok":false,"detail":"cpu 1 vs 2"}' >diff/differential.json
+  echo '{"slug":"toy","submission":"alice-x","status":"rejected","reason":"verify failed"}' >runs/score-2/score.json
+  echo '{"entry":{"status":"infra_failed"},"remove":null}' >fake/decision.json
+  expect "exit 0" run_record promotion
+  expect "valid became infra_failed" test "$(jq -r .status fake/run-1.json)" = infra_failed
+  expect "with the differential's reason" test "$(jq -r .reason fake/run-1.json)" = "differential: cpu 1 vs 2"
+  expect "a rejection stays" test "$(jq -r .status fake/run-2.json)" = rejected
+}
+
+test_record_a_missing_differential_fails_valid_claims() {
+  record_repo
+  rm diff/differential.json
+  echo '{"entry":{"status":"infra_failed"},"remove":null}' >fake/decision.json
+  expect "exit 0" run_record promotion
+  expect "infra_failed" test "$(jq -r .status fake/run-1.json)" = infra_failed
+  expect "reason" has fake/run-1.json '"differential: '
+}
+
+test_record_cuts_the_differential_detail() {
+  record_repo
+  jq -n '{ran: true, ok: false, detail: ("x\n" + ("y" * 300))}' >diff/differential.json
+  echo '{"entry":{"status":"infra_failed"},"remove":null}' >fake/decision.json
+  expect "exit 0" run_record promotion
+  expect "200 characters after the prefix" test "$(jq -r '.reason | length' fake/run-1.json)" = $((14 + 200))
+  expect "no control character" test "$(jq -r '.reason | test("[\\n\\r]")' fake/run-1.json)" = false
+}
+
+test_record_rehearsal_exception() {
+  record_repo
+  echo '{"ran":false,"ok":null,"detail":"not run"}' >diff/differential.json
+  (
+    cd job && CB_REHEARSAL=1 SLUG=toy ID=alice-x STAGE=promotion LANDING=$LANDING BY=alice BY_ID=7 PR=5 \
+      RUNS=$PWD/../runs DIFFERENTIAL=$PWD/../diff/differential.json SHA=$(git rev-parse HEAD) \
+      "$CI/accept-record.sh"
+  ) >log 2>&1
+  if [ "$(uname -s)" = Darwin ]; then
+    expect "passes on macOS" test "$(jq -r .status fake/run-1.json)" = valid
+    expect "with a warning" has log '^::warning::differential not run (macOS rehearsal)$'
+  else
+    expect "fails elsewhere" test "$(jq -r .status fake/run-1.json)" = infra_failed
+  fi
+  echo '{"ran":false,"ok":null,"detail":"not run"}' >diff/differential.json
+  expect "without CB_REHEARSAL it fails" run_record promotion
+  expect "infra_failed" test "$(jq -r .status fake/run-1.json)" = infra_failed
+}
+
+test_record_removes_a_rejected_patch() {
+  record_repo
+  echo '{"entry":{"status":"rejected"},"remove":"challenges/toy/submissions/alice-x.patch"}' >fake/decision.json
+  expect "exit 0" run_record promotion
+  expect "subject" test "$(origin_log %s)" = "results: toy alice-x promotion rejected; removed submissions/alice-x.patch [skip actions]"
+  if git --git-dir=origin.git cat-file -e main:challenges/toy/submissions/alice-x.patch 2>/dev/null; then
+    echo "the patch is still on main"
+    return 1
+  fi
+  expect "one commit" test "$(git --git-dir=origin.git diff --name-only main~1 main | tr '\n' ' ')" = "challenges/toy/results.jsonl challenges/toy/submissions/alice-x.patch "
+}
+
+test_record_refuses_to_remove_another_path() {
+  record_repo
+  echo '{"entry":{"status":"rejected"},"remove":"challenges/toy/challenge.toml"}' >fake/decision.json
+  local before
+  before=$(origin_log %H)
+  if run_record promotion; then
+    echo "removing challenge.toml was accepted"
+    return 1
+  fi
+  expect "nothing pushed" test "$(origin_log %H)" = "$before"
+}
+
+test_record_refuses_malformed_env() {
+  record_repo
+  if (cd job && SLUG=toy ID=alice-x STAGE=promotion LANDING=$LANDING BY='a b' BY_ID=7 PR=5 \
+    RUNS=$PWD/../runs DIFFERENTIAL=x SHA=$(git rev-parse HEAD) "$CI/accept-record.sh") >log 2>&1; then
+    echo "BY with a space accepted"
+    return 1
+  fi
+  if (cd job && SLUG=toy ID=alice-x STAGE=accept LANDING=$LANDING BY=alice BY_ID=7 PR=5 \
+    RUNS=$PWD/../runs DIFFERENTIAL=x SHA=$(git rev-parse HEAD) "$CI/accept-record.sh") >log 2>&1; then
+    echo "STAGE=accept accepted"
+    return 1
+  fi
+  expect "cb never ran" test ! -e fake/cb.log
+}
+
+# ---------------------------------------------------------------- accept-next.sh
+
+test_next_dispatches_only_with_pending_ids() {
+  plan_repo
+  stub_dir
+  echo '{"pending":["alice-x"],"stuck":[]}' >fake/pending-toy.json
+  (cd job && REPO=o/r "$CI/accept-next.sh") >log 2>&1
+  echo '{"pending":[],"stuck":["bob-y"]}' >fake/pending-toy.json
+  (cd job && REPO=o/r "$CI/accept-next.sh") >log 2>&1
+  expect "exactly one dispatch" test "$(grep -c '^gh workflow run accept.yml --ref main -R o/r$' stub/gh.log)" = 1
+}
+
+# ---------------------------------------------------------------- differential.sh
+
+# judge_fakes: challenges/toy/judge/bin/{cases,wrapper-cases,uplc-judge} as shell scripts.
+# uplc-judge disagrees on the set named by $FAKE_DISAGREE, prints nothing for
+# $FAKE_BROKEN, and says "not run" (exit 3) when $FAKE_NOT_RUN is set.
+judge_fakes() {
+  local j=challenges/toy/judge
+  mkdir -p "$j/bin" "$j/wrapper" "$j/differential" work/toy
+  echo 0101 >"$j/wrapper/wrapper.flat.hex"
+  echo 0202 >work/toy/program.flat.hex
+  cat >"$j/bin/cases" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FAKE/judge.log"
+printf '{"cases":[{"id":"%s.0","args":[]},{"id":"%s.1","args":[]}]}\n' "$4" "$4"
+EOF
+  cat >"$j/bin/wrapper-cases" <<'EOF'
+#!/bin/sh
+echo "wrapper-cases $*" >> "$FAKE/judge.log"
+printf '{"cases":[{"id":"wrapper.0","args":[]}]}\n'
+EOF
+  cat >"$j/bin/uplc-judge" <<'EOF'
+#!/bin/sh
+echo "uplc-judge $*" >> "$FAKE/judge.log"
+ulimit -c >> "$FAKE/core"
+cases=$5
+set=$(sed -n 's/.*"id":"\([a-z]*\)\.0".*/\1/p' "$cases")
+if [ -n "${FAKE_NOT_RUN:-}" ]; then
+  echo '{"ran":false,"ok":null,"detail":"not run: x86_64 Linux only"}'; exit 3
+fi
+if [ "$set" = "${FAKE_BROKEN:-}" ]; then echo 'oops' >&2; exit 2; fi
+if [ "$set" = "${FAKE_DISAGREE:-}" ]; then
+  printf '{"ran":true,"ok":false,"cases":[{"id":"%s.0","agree":false}],"detail":"case %s.0: cpu 1 vs 2"}\n' "$set" "$set"; exit 1
+fi
+n=$(grep -o '"id"' "$cases" | wc -l | tr -d ' ')
+c='' i=0
+while [ "$i" -lt "$n" ]; do c="$c${c:+,}{\"agree\":true}"; i=$((i + 1)); done
+printf '{"ran":true,"ok":true,"cases":[%s],"detail":"%s cases agree"}\n' "$c" "$n"
+EOF
+  chmod 755 "$j/bin/cases" "$j/bin/wrapper-cases" "$j/bin/uplc-judge"
+}
+run_diff() { "$CI/differential.sh" toy work/toy/program.flat.hex 77 /x/uplc out.json >log 2>&1; }
+
+test_differential_agrees() {
+  fake_dir
+  judge_fakes
+  local rc=0
+  run_diff || rc=$?
+  expect "exit 0 (got $rc)" test "$rc" = 0
+  expect "ran, ok" test "$(jq -c '[.ran, .ok, .seed]' out.json)" = '[true,true,77]'
+  expect "reports kept" test "$(jq -r '.verify.ok, .workload.ok, .wrapper.ok' out.json | tr '\n' ' ')" = "true true true "
+  expect "seeded cases" has fake/judge.log '^--seed 77 --set verify$'
+  expect "workload cases" has fake/judge.log '^--seed 77 --set workload$'
+  expect "wrapper cases" has fake/judge.log '^wrapper-cases --seed 77$'
+  expect "the wrapper run" has fake/judge.log '^uplc-judge differential --program work/toy/program.flat.hex --cases .* --uplc /x/uplc --wrapper challenges/toy/judge/wrapper/wrapper.flat.hex$'
+  expect "N cases agree" test "$(jq -r .detail out.json)" = "5 cases agree"
+  expect "no core dumps" test "$(sort -u fake/core)" = 0
+}
+
+test_differential_disagrees() {
+  fake_dir
+  judge_fakes
+  local rc=0
+  FAKE_DISAGREE=workload run_diff || rc=$?
+  expect "exit 1 (got $rc)" test "$rc" = 1
+  expect "ok false" test "$(jq -c '[.ran, .ok]' out.json)" = '[true,false]'
+  expect "first disagreement" test "$(jq -r .detail out.json)" = "workload: case workload.0: cpu 1 vs 2"
+}
+
+test_differential_error_beats_not_run_and_loses_to_disagreement() {
+  fake_dir
+  judge_fakes
+  local rc=0
+  FAKE_BROKEN=verify run_diff || rc=$?
+  expect "exit 2 (got $rc)" test "$rc" = 2
+  expect "ok false" test "$(jq -c '.ok' out.json)" = false
+  expect "a report for the broken run" test "$(jq -r '.verify.ok' out.json)" = false
+  rc=0
+  FAKE_BROKEN=verify FAKE_DISAGREE=workload run_diff || rc=$?
+  expect "exit 1 (got $rc)" test "$rc" = 1
+}
+
+test_differential_not_run() {
+  fake_dir
+  judge_fakes
+  local rc=0
+  FAKE_NOT_RUN=1 run_diff || rc=$?
+  expect "exit 3 (got $rc)" test "$rc" = 3
+  expect "ran false, ok null" test "$(jq -c '[.ran, .ok]' out.json)" = '[false,null]'
+  expect "says why" has out.json 'not run: x86_64 Linux only'
+}
+
+test_differential_without_a_judge() {
+  fake_dir
+  mkdir -p work/toy
+  echo 00 >work/toy/program.flat.hex
+  local rc=0
+  run_diff || rc=$?
+  expect "exit 2 (got $rc)" test "$rc" = 2
+  expect "OUT written anyway" test "$(jq -c '[.ran, .ok]' out.json)" = '[false,false]'
+}
+
+# ---------------------------------------------------------------- accept-differential.sh
+
+test_accept_differential_runs_the_chain() {
+  fake_dir
+  judge_fakes
+  local j=challenges/toy/judge
+  echo 0303 >fake/program.hex
+  printf '#!/bin/sh\necho setup >> "$FAKE/judge.log"\n' >challenges/toy/setup.sh
+  printf '#!/bin/sh\necho "fetch $1" >> "$FAKE/judge.log"\nexit 3\n' >"$j/differential/fetch-uplc.sh"
+  chmod 755 challenges/toy/setup.sh "$j/differential/fetch-uplc.sh"
+  mkdir rt
+  RUNNER_TEMP=$PWD/rt SLUG=toy ID=alice-x "$CI/accept-differential.sh" >log 2>&1
+  expect "cb work --from the id" has fake/cb.log '^work toy --from alice-x --force$'
+  expect "setup ran" has fake/judge.log '^setup$'
+  expect "fetched into RUNNER_TEMP" has fake/judge.log "^fetch $PWD/rt/uplc\$"
+  expect "the landed program" has fake/judge.log "--program work/toy/program.flat.hex --cases .* --uplc $PWD/rt/uplc/uplc-x86_64-linux-ghc96"
+  expect "differential.json" test "$(jq -r '.seed | type' differential.json)" = number
+}
+
+for t in \
+  out_refuses_a_newline out_accepts_a_slug out_refuses_what_its_regex_refuses \
+  regexes_are_the_global_constraints cb_runs_cb_bin \
+  push_main_pushes push_main_nothing_to_push push_main_aborts_on_a_failing_command \
+  push_main_rebuilds_after_a_lost_race \
+  stub_gh_answers_and_logs \
+  resolve_finds_one_pr resolve_reads_every_page resolve_zero_is_a_notice resolve_two_dies \
+  resolve_ignores_another_head_sha resolve_refuses_a_bad_login resolve_refuses_a_bad_head_sha_env \
+  daily_cap_under_the_cap daily_cap_over_the_cap \
+  gate_outputs_ok_slug_base gate_refusal_has_no_slug gate_refuses_a_base_other_than_main \
+  gate_refuses_a_head_that_moved gate_refuses_a_forged_slug \
+  score_modes score_retries_infra_failed_once score_fails_only_without_score_json \
+  score_refuses_bad_arguments score_cache_is_under_runner_temp_on_a_runner \
+  land_lands_a_verified_patch land_records_a_rejected_attempt_without_landing \
+  land_posts_the_gate_failure_when_gate_json_is_missing land_posts_a_refusal_and_records_nothing \
+  land_posts_a_cap_refusal_without_a_head land_dies_on_another_head land_ignores_a_closed_pr \
+  land_says_the_score_job_failed land_refusal_at_landing_is_the_only_comment \
+  land_aborts_when_the_landing_gate_disagrees \
+  plan_picks_the_first_pending_id plan_skips_an_id_without_trailers plan_nothing_to_do \
+  plan_baseline plan_refuses_a_shallow_clone \
+  record_promotion record_baseline record_synthesises_a_missing_run \
+  record_turns_valid_into_infra_failed_when_the_differential_disagrees \
+  record_a_missing_differential_fails_valid_claims record_cuts_the_differential_detail \
+  record_rehearsal_exception record_removes_a_rejected_patch record_refuses_to_remove_another_path \
+  record_refuses_malformed_env \
+  next_dispatches_only_with_pending_ids \
+  differential_agrees differential_disagrees differential_error_beats_not_run_and_loses_to_disagreement \
+  differential_not_run differential_without_a_judge \
+  accept_differential_runs_the_chain; do
+  run_test "$t"
+done
+
+printf '%d passed, %d failed\n' "$PASSES" "$FAILS"
+[ "$FAILS" = 0 ]
