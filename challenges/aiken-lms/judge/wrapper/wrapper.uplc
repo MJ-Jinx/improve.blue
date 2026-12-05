@@ -7,7 +7,7 @@
 --
 -- The lock holds `Constr 0 [B pk, I next_index]` as its inline datum. To
 -- spend it, the redeemer is `B sig`, an LMS signature at some leaf
--- i >= next_index over blake2b_256(serialiseData(List [ownRef, List
+-- i >= max(next_index, 0) over blake2b_256(serialiseData(List [ownRef, List
 -- outputs])), and the first output must carry the lock on with the datum
 -- `Constr 0 [B pk, I (i + 1)]`. Steps, innermost last:
 --   1. ctx = Constr 0 [txInfo, redeemer, scriptInfo], scriptInfo =
@@ -16,7 +16,8 @@
 --   2. outputs = field 2 of txInfo (a Data list);
 --   3. msg = blake2b_256(serialiseData(listData [ownRef, outputs]));
 --   4. i = f pk (bData msg) redeemer;
---   5. fail if i < next_index;
+--   5. fail if i < next_index, and fail if i < 0 (a verifier's -1 means
+--      "not a valid signature" and never unlocks, whatever the datum says);
 --   6. fail unless the first output's datum field equalsData
 --      Constr 2 [Constr 0 [pk, I (i + 1)]] (an inline datum);
 --   7. unit. Any other failure (a missing field, a wrong kind of Data) is
@@ -42,6 +43,10 @@
                             (delay (error))
                             (delay
                               (force [(force (builtin ifThenElse))
+                                [(builtin lessThanInteger) i (con integer 0)]
+                                (delay (error))
+                                (delay
+                              (force [(force (builtin ifThenElse))
                                 [(builtin equalsData)
                                   [(force (builtin headList))
                                     [(force (builtin tailList))
@@ -58,7 +63,7 @@
                                             (con (list data) [])]]]
                                       (con (list data) [])]]]
                                 (delay (con unit ()))
-                                (delay (error))]))]))
+                                (delay (error))]))]))]))
                          [f
                            pk
                            [(builtin bData)

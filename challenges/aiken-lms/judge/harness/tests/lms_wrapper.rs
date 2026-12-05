@@ -244,33 +244,61 @@ fn the_wrapper_overhead_on_seed_1() {
         .iter()
         .map(|(_, cpu, mem)| (*cpu, *mem))
         .collect();
-    // Every case: the wrapper adds 43,563,379 cpu and 24,064 mem to the
+    // Every case: the wrapper adds 43,892,718 cpu and 25,366 mem to the
     // bare call (the context's reads, serialiseData and blake2b_256 of a
-    // fixed-shape list, the two checks).
+    // fixed-shape list, the three checks).
     let added: Vec<(i64, i64)> = wrapped
         .iter()
         .zip(&bare)
         .map(|(w, b)| (w.0 - b.0, w.1 - b.1))
         .collect();
-    assert_eq!(added, vec![(43_563_379, 24_064); 4]);
+    assert_eq!(added, vec![(43_892_718, 25_366); 4]);
     assert_eq!(
         wrapped,
         [
-            (3_437_287_721, 6_472_901),
-            (3_195_384_281, 6_200_861),
-            (3_618_715_301, 6_676_931),
-            (3_437_287_721, 6_472_901)
+            (3_437_617_060, 6_474_203),
+            (3_195_713_620, 6_202_163),
+            (3_619_044_640, 6_678_233),
+            (3_437_617_060, 6_474_203)
         ]
     );
-    assert_eq!(wrapper.flat.len(), 198);
+    assert_eq!(wrapper.flat.len(), 210);
     let m = wrapper_metric(BASE, WRAPPER_HEX, &iface::wrapper_cases(1), &c);
     let fee = m["fidelity_wrapper_fee"].as_f64().unwrap();
     let exec = m["fidelity_wrapper_exec_fee"].as_f64().unwrap();
-    assert!((fee - 650_068.710_757_6).abs() < 1e-6, "{m:?}");
-    assert!((exec - 619_243.710_757_6).abs() < 1e-6, "{m:?}");
+    assert!((fee - 650_347.581_499_5).abs() < 1e-6, "{m:?}");
+    assert!((exec - 619_342.581_499_5).abs() < 1e-6, "{m:?}");
     // The reference-script part: 15 lovelace per byte of each script with
-    // its CBOR header, 1,852 + 3 and 198 + 2 bytes.
-    assert!((fee - exec - 30_825.0).abs() < 1e-6, "{m:?}");
+    // its CBOR header, 1,852 + 3 and 210 + 2 bytes.
+    assert!((fee - exec - 31_005.0).abs() < 1e-6, "{m:?}");
+}
+
+/// Step 5 (B34): a verifier's -1 never unlocks, whatever the datum says. A
+/// lock whose datum has `next_index = -5`: a spend the bare verifier answers
+/// -1 for, carrying the lock on with `I 0` (= -1 + 1, so steps 5's
+/// `i >= next_index` and 6 alone would accept it), is refused; the same
+/// lock with the valid signature at leaf q still unlocks.
+#[test]
+fn a_negative_index_never_unlocks() {
+    let (_, spends) = lock_spends(1);
+    let s0 = &spends[0];
+    let pk = data::bytes(&lock_spends(1).0.pk);
+    let state = |n: i64| data::constr(0, vec![pk.clone(), data::int(&n.into())]);
+    let mut valid = s0.clone();
+    valid.context.datum = Some(state(-5));
+    valid.context.inputs[0].1.datum = OutDatum::Inline(state(-5));
+    // The outputs change after signing, so the signature no longer covers
+    // them, and the new state is what -1 would ask for.
+    let mut forged = valid.clone();
+    forged.context.outputs[0].datum = OutDatum::Inline(state(0));
+    let bare: Vec<Outcome> = bare(&[forged.clone(), valid.clone()])
+        .into_iter()
+        .map(|(o, _, _)| o)
+        .collect();
+    assert_eq!(bare, [Outcome::Int((-1).into()), Outcome::Int(s0.q.into())]);
+    let got = wrapped(&[forged, valid]);
+    assert!(refused(&got[0]), "{:?}", got[0]);
+    assert_eq!(got[1], Outcome::Unit);
 }
 
 /// Step 1: the script info must be `SpendingScript` (`Constr 1`); the same
@@ -311,8 +339,8 @@ fn bench_reports_the_wrapper_fee() {
     let fee = m["fidelity_wrapper_fee"].as_f64().unwrap();
     let exec = m["fidelity_wrapper_exec_fee"].as_f64().unwrap();
     // First run: in (600,000, 2,000,000); pinned since.
-    assert!((fee - 645_926.166_270_8).abs() < 1e-6, "{m}");
-    assert!((exec - 615_101.166_270_8).abs() < 1e-6, "{m}");
+    assert!((fee - 646_205.037_012_7).abs() < 1e-6, "{m}");
+    assert!((exec - 615_200.037_012_7).abs() < 1e-6, "{m}");
 }
 
 #[test]

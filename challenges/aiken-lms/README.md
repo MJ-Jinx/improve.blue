@@ -118,26 +118,29 @@ validator: `fidelity_wrapper_fee` (and its execution part,
 fails inside the wrapper still scores (the metric is then `null` with
 `fidelity_wrapper_error`, for example `case 0: expected unit, got …`).
 
-The wrapper (`judge/wrapper/wrapper.uplc`, 198 bytes of flat) is a
+The wrapper (`judge/wrapper/wrapper.uplc`, 210 bytes of flat) is a
 *stateful lock*: a Plutus V3 spending validator `λf. λctx. …` that the
 judge applies to the candidate as `f`. The locked output's inline datum is
 `Constr 0 [B pk, I next_index]`; the redeemer is `B sig`. It:
 
 1. reads `ctx = Constr 0 [txInfo, redeemer, scriptInfo]` with `scriptInfo =
-   Constr 1 [ownRef, Constr 0 [datum]]` (a spending script with its datum;
-   another purpose fails) and `datum = Constr 0 [B pk, I next_index]`;
+   Constr 1 [ownRef, Constr 0 [datum]]` and `datum = Constr 0 [B pk, I
+   next_index]`; it refuses any purpose other than spending (a `scriptInfo`
+   tag other than 1) and a spend without a datum;
 2. takes `outputs`, field 2 of `txInfo`;
 3. computes `msg = blake2b_256(serialiseData(listData [ownRef, listData
    outputs]))`;
 4. calls the candidate: `i = f pk (bData msg) redeemer`;
-5. fails unless `i ≥ next_index`;
+5. fails unless `i ≥ next_index` and `i ≥ 0`: a verifier's −1 means "not
+   a valid signature" and never unlocks, whatever the datum says;
 6. fails unless the first output's datum is the inline datum `Constr 0
    [B pk, I (i + 1)]` (compared with `equalsData`);
 7. returns `unit`. Anything else (a missing field, the wrong kind of Data,
    an error in the candidate) is an error.
 
 So a spend is accepted only with a valid signature over the outputs and
-the spent input's reference, at a leaf no earlier than the lock's counter,
+the spent input's reference, at a leaf no earlier than the lock's counter
+(and never on a verifier's −1),
 and only if the lock is carried on with the counter past that leaf: a
 one-time-signature leaf cannot be used twice.
 
@@ -158,12 +161,12 @@ in `lms_wrapper.rs`):
 | | cpu (mean) | mem (mean) | fee (lovelace, mean) |
 |---|---|---|---|
 | The bare call, `f pk (B msg) (B sig)` | 3,378,605,377 | 6,431,834.5 | 642,539.30 (614,714.30 execution + 27,825 script) |
-| Inside the wrapper | 3,422,168,756 | 6,455,898.5 | 650,068.71 (619,243.71 execution + 30,825 scripts) |
-| The wrapper's overhead | +43,563,379 (1.29%) | +24,064 (0.37%) | +7,529.41 (1.17%): +4,529.41 execution, +3,000 for its 198 bytes |
+| Inside the wrapper | 3,422,498,095 | 6,457,200.5 | 650,347.58 (619,342.58 execution + 31,005 scripts) |
+| The wrapper's overhead | +43,892,718 (1.30%) | +25,366 (0.39%) | +7,808.28 (1.22%): +4,628.28 execution, +3,180 for its 210 bytes |
 
-The overhead is the same 43,563,379 cpu and 24,064 mem on every case (the
+The overhead is the same 43,892,718 cpu and 25,366 mem on every case (the
 contexts have the same shape). On seed 1000, the reference's
-`fidelity_wrapper_fee` is 645,926.17 lovelace (execution 615,101.17).
+`fidelity_wrapper_fee` is 646,205.04 lovelace (execution 615,200.04).
 
 What the wrapper is **not**:
 
@@ -171,9 +174,9 @@ What the wrapper is **not**:
   an audited contract or a recommended design. Do not deploy it.
 - It checks only what the seven steps say. It does not check the
   continuing output's address or value, that the transaction spends one
-  lock, that `next_index` is at least 0 (a lock created with a negative
-  counter would accept a verifier's −1), or anything about the other
-  inputs or the validity range.
+  lock, or anything about the other inputs or the validity range. (A lock
+  created with a negative counter is spendable from leaf 0, but never on a
+  verifier's −1.)
 - Its contexts are mocks built by the judge (see "The wrapper" below): the
   transaction ids, hashes and amounts are drawn from the seed, and the
   fee measured is the script part only, not a transaction's size-based fee.
