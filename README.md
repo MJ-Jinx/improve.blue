@@ -10,7 +10,7 @@ credited.
 | Challenge | State | The task |
 |---|---|---|
 | [`aiken-lms`](challenges/aiken-lms/PROMPT.md) | **open** | Verify an LMS signature (RFC 8554) in Plutus V3 for less. The starting program costs about 0.643 ₳ per check; the record is on the site. |
-| `plutus-slh-dsa` | after aiken-lms | SLH-DSA-SHA2-128s verification in Plutus V3 ([builder issue #121](https://github.com/Ryun1/auto-research-challenge-builder/issues/121)). |
+| [`plutus-slh-dsa`](challenges/plutus-slh-dsa/) | draft: opens after its launch checks | Verify an SLH-DSA-SHA2-128s signature (FIPS 205) in Plutus V3 for less ([builder issue #121](https://github.com/Ryun1/auto-research-challenge-builder/issues/121)). |
 | `zkposp-guest-cycles` | later | Cheaper key-ownership proofs in OpenVM, CIP-0197 ([builder issue #123](https://github.com/Ryun1/auto-research-challenge-builder/issues/123)). |
 
 ## Bring your agent
@@ -65,6 +65,12 @@ cb submit aiken-lms --summary "what you changed"
 again and, only if it is valid, commits the one patch file, pushes your
 branch and opens the pull request. The full walk-through, with what the
 judge refuses, is [SUBMITTING.md](challenges/aiken-lms/SUBMITTING.md).
+
+`plutus-slh-dsa` is a draft: until it opens, after its launch checks, the
+gate refuses a submission to it. Its
+[SUBMITTING.md](challenges/plutus-slh-dsa/SUBMITTING.md) gives its steps
+written out, and its [README.md](challenges/plutus-slh-dsa/README.md)
+states its contract.
 
 ## How it works
 

@@ -9,34 +9,44 @@
 # a transcript, the flag check prints SKIP. zsh is optional unless CB_REQUIRE_ZSH=1.
 #
 # Checks:
-#   files     README.md, AGENT.md, CONTRIBUTING.md, SECURITY.md, the PR template, the issue
-#             templates and challenges/aiken-lms/{SUBMITTING,PROMPT,RULES,SCORING,SAFETY}.md exist.
+#   files     README.md, AGENT.md, CONTRIBUTING.md, SECURITY.md, the PR template and the issue
+#             templates exist, and for every challenge (challenges/*/challenge.toml) its
+#             SUBMITTING.md and PROMPT.md; a join-style challenge (below) also needs RULES.md,
+#             SCORING.md and SAFETY.md, which are checked for any challenge that has them.
 #   commands  every command in those docs (fenced and indented code, and inline code) that starts
 #             with `cb ` or `scripts/`: each cb subcommand and flag exists (cb --help,
 #             cb <sub> --help) or was exercised (TRANSCRIPT); each scripts/ path is an executable
 #             file whose text names each flag (or, ending in /, a directory).
-#   blocks    every fenced block (``` or ~~~, any info string) in README.md, CONTRIBUTING.md,
-#             SUBMITTING.md and PROMPT.md is fenced as ```sh, contains no '#', '<' or '>'
+#   blocks    every fenced block (``` or ~~~, any info string) in README.md, CONTRIBUTING.md and
+#             every challenge's SUBMITTING.md and PROMPT.md is fenced as ```sh, contains no '#', '<' or '>'
 #             (pasted into interactive zsh, '#' is no comment and '<'/'>' redirect) and parses
 #             with `bash -n` and `zsh -n`; or it is fenced as ```text: a prompt pasted into a
 #             coding agent, never into a shell, so not checked as shell. Indented (4-space) code
-#             is refused there: write it fenced, or as inline code. README.md, SUBMITTING.md and
-#             PROMPT.md each have, in their sh blocks, the lines that start
-#             `scripts/join.sh aiken-lms`, `cb score aiken-lms` and
-#             `cb submit aiken-lms --summary`, with the same text in all three (README.md's first
-#             line of each is the one the other two must carry), each runs `source .cb/env` on
-#             the line right after the join.sh line, and none of the three contains
-#             `ID=yourlogin` (the old paste-an-id blocks). A text block holds no line starting
-#             `cb ` or `scripts/`, except README.md's agent prompt.
+#             is refused there: write it fenced, or as inline code. A text block holds no line
+#             starting `cb ` or `scripts/`, except README.md's agent prompt.
+#             Each challenge is join-style or guard-style. README_SLUG (aiken-lms, the challenge
+#             README.md's entry blocks are for) is join-style, and so is any other challenge whose
+#             SUBMITTING.md has an sh-block line starting `scripts/join.sh <slug>`. For a
+#             join-style challenge, its SUBMITTING.md and PROMPT.md (and README.md, for
+#             README_SLUG) each have, in their sh blocks, the lines that start
+#             `scripts/join.sh <slug>`, `cb score <slug>` and `cb submit <slug> --summary`, with
+#             the same text in all (README.md's first line of each is the one the others must
+#             carry; for another challenge, SUBMITTING.md's), each runs `source .cb/env` on the
+#             line right after the join.sh line, and none contains `ID=yourlogin` (the old
+#             paste-an-id blocks). For a guard-style challenge: SUBMITTING.md's set-up block ends
+#             in the guarded line (`cb work <slug>`), which is also a block of its own; its
+#             after-editing block keeps the guard, `cb patch <slug>` and the score.json check.
+#             PROMPT.md has SUBMITTING.md's after-editing block and guarded line byte for byte,
+#             and its set-up block is SUBMITTING.md's without the fork and cd lines.
 #   facts     README.md names the build-from-source command get-cb.sh prints for the pinned
 #             version, the site URL site.yml deploys to, every challenge and every [[upcoming]]
 #             slug in site.toml; README.md and CONTRIBUTING.md state the daily cap and window
 #             (submission.yml, daily-cap.sh); CONTRIBUTING.md gives the id regex scripts/ci/lib.sh
 #             checks; every name in "the X workflow" or "the X, Y and Z workflows" is a `name:`
 #             in .github/workflows/, with its case, or one of a few descriptive words.
-#             SUBMITTING.md and PROMPT.md say where the record is (results.jsonl), how to
-#             compare with it (--against-record), and how to build on a landed patch
-#             (challenges/aiken-lms/submissions/, cb work aiken-lms --from).
+#             Every challenge's SUBMITTING.md and PROMPT.md say where the record is
+#             (results.jsonl), how to compare with it (--against-record), and how to build on a
+#             landed patch (challenges/<slug>/submissions/, cb work <slug> --from).
 #   links     every relative Markdown link in the repository docs resolves to a path in the tree.
 #   private   no local path (/Users/, /home/, /private/tmp), e-mail address, "Task <n>",
 #             "Ruling <n>", "addendum" or "rehearsal transcript" in any checked doc.
@@ -55,10 +65,43 @@ if [ -n "$TRANSCRIPT" ] && [ ! -f "$TRANSCRIPT" ]; then
 fi
 
 REPO_DOCS="README.md AGENT.md CONTRIBUTING.md SECURITY.md MAINTAINING.md .github/pull_request_template.md .github/ISSUE_TEMPLATE/judge-bug.md .github/ISSUE_TEMPLATE/question.md .github/ISSUE_TEMPLATE/config.yml"
-CHALLENGE_DOCS="challenges/aiken-lms/SUBMITTING.md challenges/aiken-lms/PROMPT.md challenges/aiken-lms/RULES.md challenges/aiken-lms/SCORING.md challenges/aiken-lms/SAFETY.md"
-# The docs that say where the record is and how to build on a landed patch (facts).
-RECORD_DOCS="challenges/aiken-lms/SUBMITTING.md challenges/aiken-lms/PROMPT.md"
-BLOCK_DOCS="README.md CONTRIBUTING.md challenges/aiken-lms/SUBMITTING.md challenges/aiken-lms/PROMPT.md"
+# README.md's entry blocks (the agent prompt, "By hand") are this challenge's.
+README_SLUG=aiken-lms
+# Every challenge, from its challenge.toml.
+SLUGS=''
+for d in challenges/*/challenge.toml; do
+  [ -f "$d" ] || continue
+  d=${d#challenges/}
+  SLUGS="$SLUGS ${d%/challenge.toml}"
+done
+if [ -z "$SLUGS" ]; then
+  echo "docs.test.sh: no challenges/*/challenge.toml" >&2
+  exit 1
+fi
+# A challenge is join-style if it is README_SLUG or its SUBMITTING.md runs scripts/join.sh <slug>
+# (a line of a fenced block starting it); otherwise it is guard-style (the paste-an-id blocks).
+JOIN_SLUGS='' GUARD_SLUGS=''
+for s in $SLUGS; do
+  if [ "$s" = "$README_SLUG" ] ||
+    grep -Eq "^[[:space:]]*scripts/join\.sh $s([[:space:]]|\$)" "challenges/$s/SUBMITTING.md" 2>/dev/null; then
+    JOIN_SLUGS="$JOIN_SLUGS $s"
+  else
+    GUARD_SLUGS="$GUARD_SLUGS $s"
+  fi
+done
+CHALLENGE_DOCS='' RECORD_DOCS='' BLOCK_DOCS='README.md CONTRIBUTING.md'
+for s in $SLUGS; do
+  # The docs that say where the record is and how to build on a landed patch (facts).
+  RECORD_DOCS="$RECORD_DOCS challenges/$s/SUBMITTING.md challenges/$s/PROMPT.md"
+  BLOCK_DOCS="$BLOCK_DOCS challenges/$s/SUBMITTING.md challenges/$s/PROMPT.md"
+  CHALLENGE_DOCS="$CHALLENGE_DOCS challenges/$s/SUBMITTING.md challenges/$s/PROMPT.md"
+  for doc in RULES SCORING SAFETY; do
+    case " $JOIN_SLUGS " in
+      *" $s "*) CHALLENGE_DOCS="$CHALLENGE_DOCS challenges/$s/$doc.md" ;;
+      *) if [ -f "challenges/$s/$doc.md" ]; then CHALLENGE_DOCS="$CHALLENGE_DOCS challenges/$s/$doc.md"; fi ;;
+    esac
+  done
+done
 
 N_OK=0 N_SKIP=0 FAILED=''
 ok() {
@@ -373,49 +416,138 @@ for f in $BLOCK_DOCS; do
   done
 done
 
-# The three entry lines, the same in README.md, SUBMITTING.md and PROMPT.md: README.md's first
-# sh-block line that is the prefix, or starts with it and a space, is the line the other two
-# must carry byte for byte (leading and trailing blanks aside).
-ENTRY_DOCS="README.md challenges/aiken-lms/SUBMITTING.md challenges/aiken-lms/PROMPT.md"
 # sh_lines <file>: the lines of the file's sh blocks, trimmed.
 sh_lines() {
   local key
   key=$(printf '%s' "$1" | tr '/.' '__')
   if [ -f "$T/sh-$key" ]; then sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$T/sh-$key"; fi
 }
-for prefix in 'scripts/join.sh aiken-lms' 'cb score aiken-lms' 'cb submit aiken-lms --summary'; do
-  want=$(sh_lines README.md | awk -v p="$prefix" '$0 == p || index($0, p " ") == 1 { print; exit }')
-  if [ -z "$want" ]; then
-    fail "blocks: README.md has no sh-block line starting '$prefix'"
-    continue
+# join_lines <slug>: a join-style challenge's three entry lines, the same in its SUBMITTING.md
+# and PROMPT.md (and README.md, for README_SLUG): the reference doc's first sh-block line that
+# is the prefix, or starts with it and a space, is the line the others must carry byte for byte
+# (leading and trailing blanks aside). The reference doc is README.md for README_SLUG, else the
+# challenge's SUBMITTING.md.
+join_lines() {
+  local s=$1 ref entry prefix want f next hits
+  if [ "$s" = "$README_SLUG" ]; then
+    ref=README.md
+    entry="README.md challenges/$s/SUBMITTING.md challenges/$s/PROMPT.md"
+  else
+    ref=challenges/$s/SUBMITTING.md
+    entry="challenges/$s/SUBMITTING.md challenges/$s/PROMPT.md"
   fi
-  for f in $ENTRY_DOCS; do
-    [ "$f" = README.md ] && continue
+  for prefix in "scripts/join.sh $s" "cb score $s" "cb submit $s --summary"; do
+    want=$(sh_lines "$ref" | awk -v p="$prefix" '$0 == p || index($0, p " ") == 1 { print; exit }')
+    if [ -z "$want" ]; then
+      fail "blocks: $ref has no sh-block line starting '$prefix'"
+      continue
+    fi
+    for f in $entry; do
+      [ "$f" = "$ref" ] && continue
+      [ -f "$f" ] || continue
+      if sh_lines "$f" | grep -Fxq -- "$want"; then
+        ok "blocks: $f has $ref's line: $want"
+      else
+        fail "blocks: $f lacks $ref's sh-block line, byte for byte: $want"
+      fi
+    done
+  done
+  # join.sh cannot change its caller's PATH: the line right after it must be `source .cb/env`.
+  for f in $entry; do
     [ -f "$f" ] || continue
-    if sh_lines "$f" | grep -Fxq -- "$want"; then
-      ok "blocks: $f has README.md's line: $want"
+    next=$(sh_lines "$f" | awk -v j="scripts/join.sh $s" '$0 == j || index($0, j " ") == 1 { getline n; print n; exit }')
+    if [ "$next" = 'source .cb/env' ]; then
+      ok "blocks: $f runs source .cb/env right after scripts/join.sh $s"
     else
-      fail "blocks: $f lacks README.md's sh-block line, byte for byte: $want"
+      fail "blocks: $f does not run 'source .cb/env' on the line right after scripts/join.sh $s (got '$next')"
     fi
   done
+  for f in $entry; do
+    [ -f "$f" ] || continue
+    if hits=$(grep -n 'ID=yourlogin' "$f"); then
+      fail "blocks: $f still has the old paste-an-id block (ID=yourlogin): $(printf '%s' "$hits" | head -n 1)"
+    else
+      ok "blocks: $f has no ID=yourlogin"
+    fi
+  done
+}
+for s in $JOIN_SLUGS; do
+  join_lines "$s"
 done
-# join.sh cannot change its caller's PATH: the line right after it must be `source .cb/env`.
-for f in $ENTRY_DOCS; do
-  [ -f "$f" ] || continue
-  next=$(sh_lines "$f" | awk '$0 == "scripts/join.sh aiken-lms" || index($0, "scripts/join.sh aiken-lms ") == 1 { getline n; print n; exit }')
-  if [ "$next" = 'source .cb/env' ]; then
-    ok "blocks: $f runs source .cb/env right after scripts/join.sh"
-  else
-    fail "blocks: $f does not run 'source .cb/env' on the line right after scripts/join.sh aiken-lms (got '$next')"
+
+count() { if [ -f "$T/count-$1" ]; then cat "$T/count-$1"; else echo 0; fi; }
+# find_block <key> <file>: the number of the first block of <key> equal to <file>, or nothing.
+find_block() {
+  local i=1 n
+  n=$(count "$1")
+  while [ "$i" -le "$n" ]; do
+    if cmp -s "$T/b-$1.$i" "$2"; then
+      echo "$i"
+      return
+    fi
+    i=$((i + 1))
+  done
+}
+# guard_blocks <slug>: a guard-style challenge's SUBMITTING.md blocks (set-up, the guarded line
+# alone, after-editing) and PROMPT.md's copies of them.
+guard_blocks() {
+  local s=$1 sub pr sk pk sn guard_line setup='' after='' i
+  sub=challenges/$s/SUBMITTING.md pr=challenges/$s/PROMPT.md
+  sk=$(printf '%s' "$sub" | tr '/.' '__') pk=$(printf '%s' "$pr" | tr '/.' '__')
+  sn=$(count "$sk")
+  guard_line="[ \"\$ID\" != yourlogin-short-name ] && git switch -c \"\$ID\" && cb work $s"
+  printf '%s\n' "$guard_line" >"$T/guard-$s.sh"
+  i=1
+  while [ "$i" -le "$sn" ]; do
+    if [ -z "$setup" ] && grep -q '^gh repo fork ' "$T/b-$sk.$i"; then setup=$i; fi
+    if [ -z "$after" ] && grep -q 'cb patch ' "$T/b-$sk.$i"; then after=$i; fi
+    i=$((i + 1))
+  done
+  if [ -f "$sub" ]; then
+    if [ -n "$setup" ] && [ "$(tail -n 1 "$T/b-$sk.$setup")" = "$guard_line" ]; then
+      ok "blocks: $sub's set-up block ends in the guarded line"
+    else
+      fail "blocks: $sub has no set-up block ending in: $guard_line"
+    fi
+    if [ -n "$(find_block "$sk" "$T/guard-$s.sh")" ]; then
+      ok "blocks: $sub gives the guarded line as a block of its own"
+    else
+      fail "blocks: $sub does not give the guarded line as a block of its own"
+    fi
+    if [ -n "$after" ] &&
+      [ "$(sed -n 1p "$T/b-$sk.$after")" = 'ID=yourlogin-short-name' ] &&
+      sed -n 2p "$T/b-$sk.$after" | grep -Fq "[ \"\$ID\" != yourlogin-short-name ] && cb patch $s " &&
+      grep -Fq -- "&& grep -q '^  \"status\": \"valid\"' score.json && git add " "$T/b-$sk.$after"; then
+      ok "blocks: $sub's after-editing block keeps the guard, cb patch $s and the score.json check"
+    else
+      fail "blocks: $sub's after-editing block lost the ID line, the guard, cb patch $s or the score.json check"
+    fi
   fi
-done
-for f in $ENTRY_DOCS; do
-  [ -f "$f" ] || continue
-  if hits=$(grep -n 'ID=yourlogin' "$f"); then
-    fail "blocks: $f still has the old paste-an-id block (ID=yourlogin): $(printf '%s' "$hits" | head -n 1)"
-  else
-    ok "blocks: $f has no ID=yourlogin"
+  if [ -f "$pr" ]; then
+    if [ -n "$after" ] && [ -n "$(find_block "$pk" "$T/b-$sk.$after")" ]; then
+      ok "blocks: $pr has $sub's after-editing block, byte for byte"
+    else
+      fail "blocks: $pr lacks $sub's after-editing block, byte for byte"
+    fi
+    if [ -n "$(find_block "$pk" "$T/guard-$s.sh")" ]; then
+      ok "blocks: $pr gives the guarded line as a block of its own"
+    else
+      fail "blocks: $pr does not give the guarded line as a block of its own"
+    fi
+    if [ -n "$setup" ]; then
+      grep -v -e '^gh repo fork ' -e '^cd ' "$T/b-$sk.$setup" >"$T/setup-prompt-$s.sh"
+    else
+      : >"$T/setup-prompt-$s.sh"
+    fi
+    if [ -s "$T/setup-prompt-$s.sh" ] && [ -n "$(find_block "$pk" "$T/setup-prompt-$s.sh")" ]; then
+      ok "blocks: $pr's set-up block is $sub's without the fork and cd lines"
+    else
+      fail "blocks: $pr has no set-up block equal to $sub's without the fork and cd lines"
+    fi
   fi
+}
+for s in $GUARD_SLUGS; do
+  guard_blocks "$s"
 done
 
 # --- facts -------------------------------------------------------------------------------------
@@ -450,11 +582,8 @@ if [ -f README.md ]; then
   fi
 
   slugs=$(
-    for d in challenges/*/challenge.toml; do
-      [ -f "$d" ] || continue
-      d=${d#challenges/}
-      printf '%s\n' "${d%/challenge.toml}"
-    done
+    # shellcheck disable=SC2086 # word splitting of the slug list is intended
+    printf '%s\n' $SLUGS
     awk '/^\[\[upcoming\]\]/ { u = 1; next } /^\[/ { u = 0 } u && /^slug *=/ { gsub(/.*= *"|".*/, ""); print }' site.toml
   )
   for s in $slugs; do
@@ -511,7 +640,9 @@ done <"$T/wf-words"
 # What a newcomer must beat and may build on: the landed patches and `cb work --from`.
 for f in $RECORD_DOCS; do
   [ -f "$f" ] || continue
-  for want in 'cb work aiken-lms --from' 'challenges/aiken-lms/submissions/' 'results.jsonl' '--against-record'; do
+  s=${f#challenges/}
+  s=${s%%/*}
+  for want in "cb work $s --from" "challenges/$s/submissions/" 'results.jsonl' '--against-record'; do
     if tr '\n' ' ' <"$f" | tr -s ' ' | grep -Fq -- "$want"; then
       ok "facts: $f mentions $want"
     else
