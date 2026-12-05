@@ -1,0 +1,76 @@
+# Records the PR attempt, posts the comment and lands a verified patch on main (deploy key,
+# environment `results`). Runs main's copy; never executes anything from the PR.
+# Fork PRs: workflow_run.pull_requests is empty, so the PR is resolved through the API.
+name: Comment
+on:
+  workflow_run:
+    workflows: [Submission]
+    types: [completed]
+permissions: {}
+jobs:
+  resolve:
+    if: github.event.workflow_run.event == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.r.outputs.pr }}
+      login: ${{ steps.r.outputs.login }}
+      login_id: ${{ steps.r.outputs.login_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - id: r
+        run: scripts/ci/resolve-pr.sh
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+  comment:
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    runs-on: ubuntu-24.04
+    environment: results
+    timeout-minutes: 20
+    concurrency:
+      group: land-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RESULTS_DEPLOY_KEY }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          name: gate
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/artifacts/gate
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          name: score
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/artifacts/score
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/land.sh
+        env:
+          PR: ${{ needs.resolve.outputs.pr }}
+          LOGIN: ${{ needs.resolve.outputs.login }}
+          LOGIN_ID: ${{ needs.resolve.outputs.login_id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          ARTIFACTS: ${{ runner.temp }}/artifacts
+          GH_TOKEN: ${{ github.token }}
