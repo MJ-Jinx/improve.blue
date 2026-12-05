@@ -36,6 +36,10 @@ use pallas_primitives::conway::PlutusData;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};
 use std::collections::HashSet;
+use uplc_kit::context::{
+    out_ref_data, serialise_data, tx_out_data, Address, Credential, OutDatum, OutRef, SpendContext,
+    TxOut,
+};
 use uplc_kit::data;
 use uplc_kit::watchdog::TimeLimits;
 
@@ -53,8 +57,8 @@ use uplc_kit::watchdog::TimeLimits;
 /// `verify` up to 4,425 cases (60 + 4,425 × 0.8 = 3,600 s), `bench` up to a
 /// workload of 2,175 (2 × (60 + 2,175 × 0.8) = 3,600 s) without a wrapper.
 /// The wrapper's runs come after, in a third phase of their own (60 s + 0.8 s
-/// per wrapper case); aiken-lms has no wrapper cases yet ([`wrapper_cases`]),
-/// so that phase evaluates nothing. Beyond that, a run that reaches the hour
+/// per wrapper case); aiken-lms has 4 wrapper cases ([`wrapper_cases`]), so
+/// that phase has 60 + 4 × 0.8 = 63.2 s. Beyond that, a run that reaches the hour
 /// is ended by `cb` and counted as infra.
 pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 
@@ -604,16 +608,137 @@ pub fn workload(seed: u64) -> Vec<Case> {
 }
 
 /// The wrapper `bench` applies the candidate to, relative to the challenge
-/// directory. Missing or unreadable, `bench` still scores and reports
-/// `fidelity_wrapper_fee: null` with the reason. Until this challenge has
-/// its own wrapper, the file is the kit's toy wrapper, unused: see
-/// [`wrapper_cases`].
+/// directory: the stateful lock (`judge/wrapper/wrapper.uplc`, see
+/// [`wrapper_cases`]). Missing or unreadable, `bench` still scores and
+/// reports `fidelity_wrapper_fee: null` with the reason.
 pub const WRAPPER: &str = "judge/wrapper/wrapper.flat.hex";
 
+/// Mixed into the seed of the wrapper cases ("WRAP").
+const WRAPPER_SALT: u64 = 0x5752_4150;
+
+/// The number of wrapper cases.
+pub const WRAPPER_CASES: usize = 4;
+
+/// The lock's ada, in each case's spent input and continuing output.
+const LOCKED_LOVELACE: u64 = 5_000_000;
+
+/// The lock's state, its inline datum: `Constr 0 [B pk, I next_index]`.
+pub fn lock_datum(pk: &[u8], next_index: u32) -> PlutusData {
+    data::constr(
+        0,
+        vec![data::bytes(pk), data::int(&BigInt::from(next_index))],
+    )
+}
+
+/// What the lock's spender signs, as the wrapper computes it (its step 3):
+/// blake2b-256 of `serialiseData (List [ownRef, List outputs])`.
+pub fn lock_message(own_ref: &OutRef, outputs: &[TxOut]) -> Vec<u8> {
+    use blake2::digest::consts::U32;
+    use blake2::{Blake2b, Digest};
+    let signed = data::list(vec![
+        out_ref_data(own_ref),
+        data::list(outputs.iter().map(tx_out_data).collect()),
+    ]);
+    Blake2b::<U32>::digest(serialise_data(&signed)).to_vec()
+}
+
+/// One spend of the stateful lock: the leaf `q` it is signed at, the
+/// lock's `next_index` before it, and its context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockSpend {
+    pub q: u32,
+    pub next_index: u32,
+    pub context: SpendContext,
+}
+
+fn drawn<const N: usize>(rng: &mut ChaCha20Rng) -> [u8; N] {
+    let mut b = [0u8; N];
+    rng.fill_bytes(&mut b);
+    b
+}
+
+/// The spends [`wrapper_cases`] is made of, with the key that signed them.
+///
+/// RNG: `ChaCha20Rng::seed_from_u64(seed ^ 0x5752_4150)`, then
+/// `Key::generate`, then `lms::shuffled_leaves`; then for case k in 0..4,
+/// in this order: the transaction id (32 bytes), `own_ref`'s transaction id
+/// (32), the lock's script hash (28) and the payee's key hash (28). Case k
+/// signs at `q = leaves[k]` with `next_index = q - k` (at least 0): case 0
+/// spends at exactly `next_index`, the others above it.
+pub fn lock_spends(seed: u64) -> (Key, Vec<LockSpend>) {
+    let mut rng = ChaCha20Rng::seed_from_u64(seed ^ WRAPPER_SALT);
+    let mut key = Key::generate(&mut rng);
+    let leaves = lms::shuffled_leaves(&mut rng);
+    let spends = (0..WRAPPER_CASES)
+        .map(|k| {
+            let q = leaves[k];
+            let next_index = q.saturating_sub(k as u32);
+            let tx_id = drawn::<32>(&mut rng);
+            let own_ref = OutRef {
+                tx_id: drawn::<32>(&mut rng),
+                index: 0,
+            };
+            let lock = Address {
+                payment: Credential::Script(drawn::<28>(&mut rng)),
+                stake: None,
+            };
+            let payee = Address {
+                payment: Credential::PubKey(drawn::<28>(&mut rng)),
+                stake: None,
+            };
+            let datum = lock_datum(&key.pk, next_index);
+            let input = TxOut {
+                address: lock.clone(),
+                lovelace: LOCKED_LOVELACE,
+                datum: OutDatum::Inline(datum.clone()),
+            };
+            let outputs = vec![
+                TxOut {
+                    address: lock,
+                    lovelace: LOCKED_LOVELACE,
+                    datum: OutDatum::Inline(lock_datum(&key.pk, q + 1)),
+                },
+                TxOut {
+                    address: payee,
+                    lovelace: 1_000_000,
+                    datum: OutDatum::None,
+                },
+            ];
+            let sig = key.sign_at(q, &lock_message(&own_ref, &outputs));
+            let context = SpendContext {
+                tx_id,
+                inputs: vec![(own_ref.clone(), input)],
+                outputs,
+                fee: 300_000,
+                signatories: vec![],
+                own_ref,
+                datum: Some(datum),
+                redeemer: data::bytes(&sig),
+            };
+            LockSpend {
+                q,
+                next_index,
+                context,
+            }
+        })
+        .collect();
+    (key, spends)
+}
+
 /// The mock ScriptContexts `bench` runs `[[wrapper candidate] context]` on
-/// (`fidelity_wrapper_fee`, reported, never ranked). None yet: `bench`
-/// reports `fidelity_wrapper_fee: null` with `fidelity_wrapper_error` "the
-/// challenge has no wrapper cases", and the score is unchanged.
-pub fn wrapper_cases(_seed: u64) -> Vec<WrapperCase> {
-    Vec::new()
+/// (`fidelity_wrapper_fee`, reported, never ranked): four spends of the
+/// stateful lock ([`lock_spends`]). The wrapper reads the lock's datum
+/// `Constr 0 [B pk, I next_index]`, computes the message with
+/// [`lock_message`], calls the candidate on `(pk, B message, redeemer)`, and
+/// accepts only if it returns some `i >= next_index` and the first output's
+/// inline datum is `Constr 0 [B pk, I (i + 1)]`. The redeemer is
+/// `B signature`, signed at leaf q over the message.
+pub fn wrapper_cases(seed: u64) -> Vec<WrapperCase> {
+    lock_spends(seed)
+        .1
+        .iter()
+        .map(|s| WrapperCase {
+            context: s.context.to_data(),
+        })
+        .collect()
 }

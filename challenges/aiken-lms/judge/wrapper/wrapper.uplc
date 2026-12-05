@@ -1,11 +1,88 @@
--- The toy wrapper: a Plutus V3 spending validator that calls the candidate.
--- `bench` evaluates [[wrapper candidate] context] on the mock ScriptContexts
--- of `harness::iface::wrapper_cases` and reports the mean fee as
--- `fidelity_wrapper_fee` (never ranked). It reads the datum (I a) from the
--- script info and the redeemer (I b), calls `f a b`, and returns unit if the
--- result is > 0, else fails. A challenge maker replaces it with a validator
--- that calls their own program the way a real one would (or deletes
--- judge/wrapper/: the metric is then null, with the reason). [KIT-TOY]
+-- The aiken-lms wrapper: a stateful lock, a Plutus V3 spending validator
+-- that calls the candidate the way a real one would. `bench` evaluates
+-- [[wrapper candidate] context] on the mock ScriptContexts of
+-- `harness::iface::wrapper_cases` and reports the mean fee as
+-- `fidelity_wrapper_fee` (never ranked). One example validator, not an
+-- audited contract.
+--
+-- The lock holds `Constr 0 [B pk, I next_index]` as its inline datum. To
+-- spend it, the redeemer is `B sig`, an LMS signature at some leaf
+-- i >= next_index over blake2b_256(serialiseData(List [ownRef, List
+-- outputs])), and the first output must carry the lock on with the datum
+-- `Constr 0 [B pk, I (i + 1)]`. Steps, innermost last:
+--   1. ctx = Constr 0 [txInfo, redeemer, scriptInfo], scriptInfo =
+--      Constr 1 [ownRef, Constr 0 [datum]] (any other tag fails), datum =
+--      Constr 0 [pk, I next_index];
+--   2. outputs = field 2 of txInfo (a Data list);
+--   3. msg = blake2b_256(serialiseData(listData [ownRef, outputs]));
+--   4. i = f pk (bData msg) redeemer;
+--   5. fail if i < next_index;
+--   6. fail unless the first output's datum field equalsData
+--      Constr 2 [Constr 0 [pk, I (i + 1)]] (an inline datum);
+--   7. unit. Any other failure (a missing field, a wrong kind of Data) is
+--      an error too.
 -- The judge reads wrapper.flat.hex, which is this text encoded:
 --   judge/bin/uplc-judge import judge/wrapper/wrapper.uplc --out <file>
-(program 1.1.0 (lam f (lam ctx [(lam fields [(lam si [(lam r (force [(force (builtin ifThenElse)) [(builtin lessThanInteger) (con integer 0) r] (delay (con unit ())) (delay (error))])) [f [(force (builtin headList)) [(force (force (builtin sndPair))) [(builtin unConstrData) [(force (builtin headList)) [(force (builtin tailList)) [(force (force (builtin sndPair))) [(builtin unConstrData) si]]]]]]] [(force (builtin headList)) [(force (builtin tailList)) fields]]]]) [(force (builtin headList)) [(force (builtin tailList)) [(force (builtin tailList)) fields]]]]) [(force (force (builtin sndPair))) [(builtin unConstrData) ctx]]])))
+(program 1.1.0
+  (lam f (lam ctx
+    [(lam fields
+      [(lam si
+        (force [(force (builtin ifThenElse))
+          [(builtin equalsInteger) (con integer 1) [(force (force (builtin fstPair))) si]]
+          (delay
+            [(lam sif
+              [(lam ownRef
+                [(lam df
+                  [(lam pk
+                    [(lam next
+                      [(lam outputs
+                        [(lam i
+                          (force [(force (builtin ifThenElse))
+                            [(builtin lessThanInteger) i next]
+                            (delay (error))
+                            (delay
+                              (force [(force (builtin ifThenElse))
+                                [(builtin equalsData)
+                                  [(force (builtin headList))
+                                    [(force (builtin tailList))
+                                      [(force (builtin tailList))
+                                        [(force (force (builtin sndPair)))
+                                          [(builtin unConstrData)
+                                            [(force (builtin headList)) [(builtin unListData) outputs]]]]]]]
+                                  [(builtin constrData) (con integer 2)
+                                    [(force (builtin mkCons))
+                                      [(builtin constrData) (con integer 0)
+                                        [(force (builtin mkCons)) pk
+                                          [(force (builtin mkCons))
+                                            [(builtin iData) [(builtin addInteger) i (con integer 1)]]
+                                            (con (list data) [])]]]
+                                      (con (list data) [])]]]
+                                (delay (con unit ()))
+                                (delay (error))]))]))
+                         [f
+                           pk
+                           [(builtin bData)
+                             [(builtin blake2b_256)
+                               [(builtin serialiseData)
+                                 [(builtin listData)
+                                   [(force (builtin mkCons)) ownRef
+                                     [(force (builtin mkCons)) outputs (con (list data) [])]]]]]]
+                           [(force (builtin headList)) [(force (builtin tailList)) fields]]]])
+                       [(force (builtin headList))
+                         [(force (builtin tailList))
+                           [(force (builtin tailList))
+                             [(force (force (builtin sndPair)))
+                               [(builtin unConstrData) [(force (builtin headList)) fields]]]]]]])
+                     [(builtin unIData) [(force (builtin headList)) [(force (builtin tailList)) df]]]])
+                   [(force (builtin headList)) df]])
+                 [(force (force (builtin sndPair)))
+                   [(builtin unConstrData)
+                     [(force (builtin headList))
+                       [(force (force (builtin sndPair)))
+                         [(builtin unConstrData) [(force (builtin headList)) [(force (builtin tailList)) sif]]]]]]]])
+               [(force (builtin headList)) sif]])
+             [(force (force (builtin sndPair))) si]])
+          (delay (error))]))
+        [(builtin unConstrData)
+          [(force (builtin headList)) [(force (builtin tailList)) [(force (builtin tailList)) fields]]]]])
+      [(force (force (builtin sndPair))) [(builtin unConstrData) ctx]]])))

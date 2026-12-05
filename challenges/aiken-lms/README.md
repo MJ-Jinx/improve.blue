@@ -109,6 +109,77 @@ lovelace per byte of the program wrapped once as a CBOR bytestring. The
 reference is the baseline. A submission must beat the record by at least
 1% (`min_improvement_bips = 100`). `fits_tx` is reported, never ranked.
 
+### Fidelity
+
+`bench` also reports what a submission costs inside one realistic spending
+validator: `fidelity_wrapper_fee` (and its execution part,
+`fidelity_wrapper_exec_fee`), in lovelace. It is reported on the site and
+**never ranked**: `fee_ratio` alone decides the score, and a candidate that
+fails inside the wrapper still scores (the metric is then `null` with
+`fidelity_wrapper_error`, for example `case 0: expected unit, got …`).
+
+The wrapper (`judge/wrapper/wrapper.uplc`, 198 bytes of flat) is a
+*stateful lock*: a Plutus V3 spending validator `λf. λctx. …` that the
+judge applies to the candidate as `f`. The locked output's inline datum is
+`Constr 0 [B pk, I next_index]`; the redeemer is `B sig`. It:
+
+1. reads `ctx = Constr 0 [txInfo, redeemer, scriptInfo]` with `scriptInfo =
+   Constr 1 [ownRef, Constr 0 [datum]]` (a spending script with its datum;
+   another purpose fails) and `datum = Constr 0 [B pk, I next_index]`;
+2. takes `outputs`, field 2 of `txInfo`;
+3. computes `msg = blake2b_256(serialiseData(listData [ownRef, listData
+   outputs]))`;
+4. calls the candidate: `i = f pk (bData msg) redeemer`;
+5. fails unless `i ≥ next_index`;
+6. fails unless the first output's datum is the inline datum `Constr 0
+   [B pk, I (i + 1)]` (compared with `equalsData`);
+7. returns `unit`. Anything else (a missing field, the wrong kind of Data,
+   an error in the candidate) is an error.
+
+So a spend is accepted only with a valid signature over the outputs and
+the spent input's reference, at a leaf no earlier than the lock's counter,
+and only if the lock is carried on with the counter past that leaf: a
+one-time-signature leaf cannot be used twice.
+
+The cases are `iface::wrapper_cases(seed)` (seed from `CB_SEED`, salted
+with `0x5752_4150`, a fresh key): four spends, each with one input (the
+lock, 5 ada), a continuing output (the lock, 5 ada, the new datum) and a
+payment of 1 ada to a key, a fee of 300,000 and no signatories. Case k
+signs at leaf `q = leaves[k]` with the lock's `next_index = q − k` (case 0
+at exactly `next_index`). `judge/bin/wrapper-cases --seed <n>` prints them.
+`harness/tests/lms_wrapper.rs` checks that the baseline inside the wrapper
+accepts every case and that the wrapper refuses a spend whose counter is
+past the leaf, whose new datum is wrong, whose outputs changed after
+signing, or whose signature is at another leaf.
+
+Measured with the baseline (= the reference), on `wrapper_cases(1)` (pinned
+in `lms_wrapper.rs`):
+
+| | cpu (mean) | mem (mean) | fee (lovelace, mean) |
+|---|---|---|---|
+| The bare call, `f pk (B msg) (B sig)` | 3,378,605,377 | 6,431,834.5 | 642,539.30 (614,714.30 execution + 27,825 script) |
+| Inside the wrapper | 3,422,168,756 | 6,455,898.5 | 650,068.71 (619,243.71 execution + 30,825 scripts) |
+| The wrapper's overhead | +43,563,379 (1.29%) | +24,064 (0.37%) | +7,529.41 (1.17%): +4,529.41 execution, +3,000 for its 198 bytes |
+
+The overhead is the same 43,563,379 cpu and 24,064 mem on every case (the
+contexts have the same shape). On seed 1000, the reference's
+`fidelity_wrapper_fee` is 645,926.17 lovelace (execution 615,101.17).
+
+What the wrapper is **not**:
+
+- It is one example validator, written by hand for this measurement, not
+  an audited contract or a recommended design. Do not deploy it.
+- It checks only what the seven steps say. It does not check the
+  continuing output's address or value, that the transaction spends one
+  lock, that `next_index` is at least 0 (a lock created with a negative
+  counter would accept a verifier's −1), or anything about the other
+  inputs or the validity range.
+- Its contexts are mocks built by the judge (see "The wrapper" below): the
+  transaction ids, hashes and amounts are drawn from the seed, and the
+  fee measured is the script part only, not a transaction's size-based fee.
+- Its fee is not ranked, and a cheaper wrapped run does not improve a
+  submission's standing.
+
 ### The baseline
 
 `baseline/program.flat.hex` is a plain transcription of RFC 8554's
@@ -166,10 +237,9 @@ changes only `program.flat.hex` and `src/`.
 
 Some files still describe the kit's toy, not aiken-lms: the Haskell
 differential's toy programs and cases (`judge/differential/programs/`,
-`toy-cases.json`, `sample/` and the toy's expected results in `run-ci.sh`)
-and the toy wrapper (`judge/wrapper/`). The toy wrapper, the expected
-results in `run-ci.sh` and the sample programs carry the marker KIT-TOY in
-square brackets; `cb preflight` (from `cb` 0.2.0) lists every file that
+`toy-cases.json`, `sample/` and the toy's expected results in `run-ci.sh`).
+The expected results in `run-ci.sh` and the sample programs carry the
+marker KIT-TOY in square brackets; `cb preflight` (from `cb` 0.2.0) lists every file that
 carries it, as a warning while `status` is `draft` and as a failure once it
 is `open`.
 
@@ -197,8 +267,8 @@ is `open`.
 | `judge/harness/src/lib.rs`, `src/bin/verify.rs`, `src/bin/bench.rs`, `src/bin/wrapper-cases.rs` | The generic `verify`, `bench` and `wrapper-cases` | never |
 | `judge/harness/src/lms.rs`, `src/bin/cases.rs` | The HSS/LMS case generator (over `hbs-lms`), and `cases`, which prints the cases for the differential and the cross-check | the maker |
 | `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return, and the wrapper's cases (`wrapper_cases`) | the maker |
-| `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee`; here still the kit's toy wrapper, unused (`wrapper_cases` returns no cases) | the maker: replace or delete |
-| `judge/harness/tests/lms_gen.rs`, `lms_iface.rs`, `lms_broken.rs` | The adapter's tests: the generator, the cases and their cross-check, the broken patches | the maker |
+| `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee`: aiken-lms's stateful lock (see "Fidelity") | the maker: replace or delete |
+| `judge/harness/tests/lms_gen.rs`, `lms_iface.rs`, `lms_broken.rs`, `lms_wrapper.rs` | The adapter's tests: the generator, the cases and their cross-check, the broken patches, the wrapper and its cases | the maker |
 | `judge/crosscheck/` | The independent Python reference every expectation is checked against (`lms_ref.py`) and the 38 modelled wrong verifiers the classes must catch (`lms_mutants.py`), standard library only | the maker |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
@@ -313,12 +383,10 @@ tier (25,600 bytes, each script counted with its CBOR header), the metric is
 reference-script fee's first tier". The ranked `fee_ratio` is unchanged: it
 counts the candidate alone.
 
-aiken-lms has no wrapper yet: `iface::wrapper_cases` returns no cases, so
-`bench` reports `fidelity_wrapper_fee: null` and `fidelity_wrapper_exec_fee:
-null` with `fidelity_wrapper_error: "the challenge has no wrapper cases"`,
-and the score is unchanged. `judge/wrapper/` still holds the kit's toy
-wrapper (it reads two Data integers, not a key, a message and a signature),
-which nothing runs here.
+In aiken-lms the wrapper is the stateful lock and `iface::wrapper_cases`
+builds four spends of it with every field of the context filled in (the
+spent input in `txInfoInputs`, random transaction ids, a fee of 300,000);
+`txInfoRedeemers` is still empty. See "Fidelity" above.
 
 ### What a program should return
 
@@ -355,8 +423,8 @@ a trip there gives `fidelity_wrapper_fee: null` with `time limit exceeded at
 wrapper case <i>`, still exit 0 with the score.
 
 For aiken-lms, verify's limit is 233.6 s (217 cases) and each
-program's bench limit 111.2 s (64 cases); with no wrapper cases, the
-wrapper's phase evaluates nothing.
+program's bench limit 111.2 s (64 cases), and the wrapper's phase 63.2 s
+(4 cases; measured about 1.2 s, most of it generating the cases' key).
 
 `cb` stops any verify or score run after 3,600 s and counts it as an
 infrastructure failure. The judge's own message comes first only while the
