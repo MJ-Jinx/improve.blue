@@ -391,29 +391,97 @@ test_stub_gh_answers_and_logs() {
   expect "every call logged" test "$(wc -l <stub/gh.log | tr -d ' ')" = 8
 }
 
-# The three calls scripts/ci/site.sh makes (the rehearsal's R10 answers them from fixtures).
-test_stub_gh_answers_the_site_calls() {
+# The one call scripts/ci/site.sh makes: gh api graphql --paginate, answered in the real shape.
+SITE_QUERY='query=x pullRequests(states: [OPEN], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } }'
+test_stub_gh_answers_the_site_query() {
   stub_dir
   local out rc=0
-  out=$(gh api --paginate 'repos/o/r/pulls?state=open&per_page=100' --jq '.[].number' 2>&1) || rc=$?
-  expect "no open-pulls.json: exit 0 (got $rc)" test "$rc" = 0
-  expect "no open-pulls.json: no numbers (got '$out')" test -z "$out"
-  printf '[{"number":4},{"number":7}]\n[{"number":9}]\n' >stub/open-pulls.json
-  expect "--jq applied to every page" test "$(gh api --paginate 'repos/o/r/pulls?state=open&per_page=100' --jq '.[].number' | tr '\n' ' ')" = "4 7 9 "
-  expect "no files-7.json: one empty page" test "$(gh api --paginate 'repos/o/r/pulls/7/files?per_page=100')" = '[]'
-  printf '[{"filename":"a"}]\n[{"filename":"b"}]\n' >stub/files-7.json
-  expect "files-7.json as raw pages" test "$(gh api --paginate 'repos/o/r/pulls/7/files?per_page=100' | jq -s -c '[.[][] | .filename]')" = '["a","b"]'
-  printf '{"number":7,"title":"t","user":{"login":"u"}}\n' >stub/pull-7.json
-  expect "pull-7.json through --jq" test "$(gh api repos/o/r/pulls/7 --jq '{number, author: .user.login}' | jq -c .)" = '{"number":7,"author":"u"}'
+  out=$(gh api graphql --paginate -f owner=o -f name=r -f "$SITE_QUERY" 2>&1) || rc=$?
+  expect "no graphql-pulls.json: exit 0 (got $rc)" test "$rc" = 0
+  expect "no graphql-pulls.json: one empty page" test "$(jq -c '.data.repository.pullRequests.nodes' <<<"$out")" = '[]'
+  printf '%s\n%s\n' '{"data":{"repository":{"pullRequests":{"nodes":[{"number":4}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}' \
+    '{"data":{"repository":{"pullRequests":{"nodes":[{"number":9}],"pageInfo":{"hasNextPage":false,"endCursor":"c2"}}}}}' >stub/graphql-pulls.json
+  expect "every page" test "$(gh api graphql --paginate -f owner=o -f name=r -f "$SITE_QUERY" | jq -s -c '[.[].data.repository.pullRequests.nodes[].number]')" = '[4,9]'
+  : >stub/graphql-fail
   rc=0
-  gh api repos/o/r/pulls/8 --jq . >log 2>&1 || rc=$?
-  expect "no pull-8.json: exit 1 (got $rc)" test "$rc" = 1
+  gh api graphql --paginate -f owner=o -f name=r -f "$SITE_QUERY" >log 2>&1 || rc=$?
+  expect "graphql-fail: exit 1 (got $rc)" test "$rc" = 1
   rc=0
-  gh api repos/o/r/pulls/7 >log 2>&1 || rc=$?
-  expect "a pull without --jq is unexpected (got $rc)" test "$rc" = 99
+  gh api graphql --paginate -f owner=o -f name=r -f query=other >log 2>&1 || rc=$?
+  expect "another query is unexpected (got $rc)" test "$rc" = 99
   rc=0
-  gh api --paginate 'repos/o/r/pulls/x/files' >log 2>&1 || rc=$?
-  expect "a files call without a number is unexpected (got $rc)" test "$rc" = 99
+  gh api 'repos/o/r/pulls/7' --jq . >log 2>&1 || rc=$?
+  expect "the old per-pull REST call is unexpected (got $rc)" test "$rc" = 99
+}
+
+# ---------------------------------------------------------------- site.sh
+
+# site_page <hasNextPage> <endCursor> <node JSON>...: one GraphQL response page.
+site_page() {
+  local more=$1 cursor=$2
+  shift 2
+  jq -n -c --argjson more "$more" --arg c "$cursor" '{data: {repository: {pullRequests:
+    {nodes: $ARGS.positional | map(fromjson), pageInfo: {hasNextPage: $more, endCursor: $c}}}}}' --args "$@"
+}
+# site_node <number> <title> <login|null> <path>...
+site_node() {
+  local n=$1 t=$2 l=$3
+  shift 3
+  jq -n -c --argjson n "$n" --arg t "$t" --arg l "$l" '{number: $n, title: $t,
+    author: (if $l == "null" then null else {login: $l} end), createdAt: "2026-12-05T00:00:00Z",
+    isDraft: false, files: {nodes: ($ARGS.positional | map({path: .}))}}' --args "$@"
+}
+run_site() {
+  mkdir -p repo/scripts/ci
+  cp "$CI"/*.sh repo/scripts/ci/
+  (cd repo && SITE_URL=http://localhost/ REPO=o/r GH_TOKEN=x scripts/ci/site.sh) >log 2>&1
+}
+
+test_site_builds_state_from_one_query() {
+  stub_dir
+  fake_dir
+  {
+    site_page true c1 \
+      "$(site_node 3 "a$(printf '\342\200\256')b$(printf '\r')c" alice challenges/aiken-lms/submissions/alice-x.patch)" \
+      "$(site_node 5 deleted null challenges/aiken-lms/x 'challenges/bad$(id)/y' 'challenges/Upper/z' README.md)"
+    site_page false c2 "$(site_node 8 "t" "bob$(printf '\342\200\213')" "$(printf 'challenges/aiken-lms\n/evil')")"
+  } >stub/graphql-pulls.json
+  expect "exit 0" run_site
+  local st=repo/site/state.json
+  expect "one gh call, the GraphQL query (got $(grep -c '^gh ' stub/gh.log))" test "$(grep -c '^gh ' stub/gh.log)" = 1
+  expect "it is the paginated graphql call" has stub/gh.log '^gh api graphql --paginate -f owner=o -f name=r -f query='
+  expect "only generated_at and pulls" test "$(jq -c keys "$st")" = '["generated_at","pulls"]'
+  expect "both pages, in order (got $(jq -c '[.pulls[].number]' "$st"))" test "$(jq -c '[.pulls[].number]' "$st")" = '[3,5,8]'
+  expect "the keys of a pull" test "$(jq -c '.pulls[0] | keys' "$st")" = '["author","challenges","created_at","draft","number","title"]'
+  expect "title stripped of U+202E and CR (got $(jq -c '.pulls[0].title' "$st"))" test "$(jq -r '.pulls[0].title' "$st")" = abc
+  expect "a deleted account's author is null" test "$(jq -c '.pulls[1].author' "$st")" = null
+  expect "only slug-shaped challenges (got $(jq -c '.pulls[1].challenges' "$st"))" test "$(jq -c '.pulls[1].challenges' "$st")" = '["aiken-lms"]'
+  expect "login stripped of U+200B" test "$(jq -r '.pulls[2].author' "$st")" = bob
+  expect "a newline in the slug segment is no slug (got $(jq -c '.pulls[2].challenges' "$st"))" test "$(jq -c '.pulls[2].challenges' "$st")" = '[]'
+}
+
+test_site_fails_on_a_failed_or_malformed_query() {
+  stub_dir
+  fake_dir
+  : >stub/graphql-fail
+  if run_site; then
+    echo "a failed query did not fail site.sh"
+    return 1
+  fi
+  expect "no state.json after a failed query" test ! -e repo/site/state.json
+  unlink stub/graphql-fail
+  echo '{"errors":[{"message":"x"}]}' >stub/graphql-pulls.json
+  if run_site; then
+    echo "a page without data did not fail site.sh"
+    return 1
+  fi
+  expect "no state.json after a malformed page" test ! -e repo/site/state.json
+  expect "says so" has log 'malformed'
+  site_page false c "$(site_node 0 t u)" >stub/graphql-pulls.json
+  if run_site; then
+    echo "number 0 did not fail site.sh"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------- resolve-pr.sh
@@ -500,7 +568,7 @@ test_resolve_refuses_a_bad_head_sha_env() {
 test_daily_cap_under_the_cap() {
   stub_dir
   printf '1\n2\n3\n' >stub/runs.txt
-  REPO=o/r ACTOR=alice CAP=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+  REPO=o/r ACTOR=alice CAP=10 GITHUB_RUN_ID=3 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
   expect "capped=false" has out '^capped=false$'
   expect "no gate.json" test ! -e gate.json
   expect "asked for submission.yml runs by alice" has stub/gh.log 'submission.yml/runs?actor=alice&created=>='
@@ -509,10 +577,51 @@ test_daily_cap_under_the_cap() {
 test_daily_cap_over_the_cap() {
   stub_dir
   seq 1 11 >stub/runs.txt
-  REPO=o/r ACTOR=alice CAP=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+  REPO=o/r ACTOR=alice CAP=10 GITHUB_RUN_ID=11 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
   expect "capped=true" has out '^capped=true$'
   expect "gate.json refuses" test "$(jq -r '.ok' gate.json)" = false
   expect "names the cap" has gate.json 'daily cap: alice started 11 Submission runs'
+  expect "no billing words" hasnt gate.json 'billed'
+}
+
+# A burst of 15 runs (ids 1001..1015, the API listing newest first) whose gate jobs reach the cap
+# step in any order: each counts only the runs created up to itself, so runs 1001-1010 are judged
+# and 1011-1015 capped, whichever asks first.
+test_daily_cap_a_burst_judges_the_first_cap_runs() {
+  stub_dir
+  seq 1015 -1 1001 >stub/runs.txt
+  local id judged='' capped=''
+  for id in 1015 1003 1010 1011 1001 1014 1007 1012 1002 1004 1005 1006 1008 1009 1013; do
+    unlink out 2>/dev/null || true
+    unlink gate.json 2>/dev/null || true
+    REPO=o/r ACTOR=alice CAP=10 GITHUB_RUN_ID=$id GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+    if grep -q '^capped=true$' out; then capped="$capped $id"; else judged="$judged $id"; fi
+  done
+  expect "judged: 1001-1010 (got$judged)" test "$(tr ' ' '\n' <<<"$judged" | sort -n | tr '\n' ' ')" = " 1001 1002 1003 1004 1005 1006 1007 1008 1009 1010 "
+  expect "capped: 1011-1015 (got$capped)" test "$(tr ' ' '\n' <<<"$capped" | sort -n | tr '\n' ' ')" = " 1011 1012 1013 1014 1015 "
+}
+
+test_daily_cap_the_tenth_run_is_judged_even_after_the_eleventh_exists() {
+  stub_dir
+  seq 1 12 >stub/runs.txt
+  REPO=o/r ACTOR=alice CAP=10 GITHUB_RUN_ID=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1
+  expect "capped=false" has out '^capped=false$'
+  expect "counted 10" has log 'up to run 10: 10 (cap 10)'
+}
+
+test_daily_cap_needs_the_run_id() {
+  stub_dir
+  seq 1 3 >stub/runs.txt
+  # env -u: on a runner the test itself has a GITHUB_RUN_ID.
+  if env -u GITHUB_RUN_ID REPO=o/r ACTOR=alice CAP=10 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1; then
+    echo "ran without GITHUB_RUN_ID"
+    return 1
+  fi
+  printf '1\nx\n' >stub/runs.txt
+  if REPO=o/r ACTOR=alice CAP=10 GITHUB_RUN_ID=3 GITHUB_OUTPUT=$PWD/out "$CI/daily-cap.sh" >log 2>&1; then
+    echo "accepted a malformed run id"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------- gate.sh
@@ -701,6 +810,46 @@ test_land_lands_a_verified_patch() {
   local short
   short=$(git --git-dir=origin.git rev-parse --short main)
   expect "closed with the landing message" test "$(cat stub/closed-5)" = "Landed on main as $short. Accept scores it twice more against the record and runs the Haskell differential; the verdict appears in results.jsonl and on the site."
+  expect "closed before the score comment" test "$(grep -oE '^gh pr (close|comment)' stub/gh.log | tr '\n' ' ')" = "gh pr close gh pr comment "
+}
+
+# A gh that fails on the given subcommand ("pr comment" or "pr close") and is the stub otherwise.
+failing_gh() { # failing_gh <sub> <sub2>
+  mkdir -p failgh
+  printf '#!/usr/bin/env bash\nif [ "${1:-} ${2:-}" = "%s %s" ]; then echo "gh: HTTP 502 (failing gh)" >&2; exit 1; fi\nexec "%s/gh" "$@"\n' \
+    "$1" "$2" "$STUB" >failgh/gh
+  chmod +x failgh/gh
+}
+run_land_failing() {
+  (cd job && PATH=$PWD/../failgh:$PATH PR=5 HEAD_SHA=$PRHEAD LOGIN=alice LOGIN_ID=7 ARTIFACTS=$PWD/../art \
+    CONCLUSION=success "$CI/land.sh") >log 2>&1
+}
+
+test_land_closes_first_and_a_failed_comment_after_the_push_is_a_warning() {
+  land_repo
+  failing_gh pr comment
+  local rc=0 short
+  run_land_failing || rc=$?
+  short=$(git --git-dir=origin.git rev-parse --short main)
+  expect "the patch is on main" git --git-dir=origin.git cat-file -e main:challenges/toy/submissions/alice-x.patch
+  expect "exit 0 (got $rc)" test "$rc" = 0
+  expect "closed with the Landed comment" has stub/closed-5 "^Landed on main as $short\\."
+  expect "no score comment" test ! -e stub/comment-5-1.md
+  expect "a warning that it DID land, naming the commit" \
+    has log "^::warning::PR #5: toy/alice-x DID land on main as $short, but its score comment could not be posted"
+  expect "no ::error::" hasnt log '^::error::'
+}
+
+test_land_a_failed_close_after_the_push_is_a_warning() {
+  land_repo
+  failing_gh pr close
+  local rc=0 short
+  run_land_failing || rc=$?
+  short=$(git --git-dir=origin.git rev-parse --short main)
+  expect "exit 0 (got $rc)" test "$rc" = 0
+  expect "a warning that it DID land and to close the PR by hand" \
+    has log "^::warning::PR #5: toy/alice-x DID land on main as $short, but closing the PR failed: close it by hand"
+  expect "the score comment is still posted" has stub/comment-5-1.md '--entry'
 }
 
 test_land_records_a_rejected_attempt_without_landing() {
@@ -1059,13 +1208,31 @@ test_record_turns_valid_into_infra_failed_when_the_differential_disagrees() {
   expect "a rejection stays" test "$(jq -r .status fake/run-2.json)" = rejected
 }
 
-test_record_a_missing_differential_fails_valid_claims() {
+# A differential that could not run (no differential.json, or "ran" not true) records nothing:
+# the job fails with an error, nothing is pushed, and the id stays pending.
+record_could_not_run() { # record_could_not_run <what>
+  local before rc
+  before=$(origin_log %H)
+  set +e
+  run_record promotion
+  rc=$?
+  set -e
+  expect "$1: exit 1 (got $rc)" test "$rc" = 1
+  expect "$1: cb record never ran" hasnt fake/cb.log '^record'
+  expect "$1: nothing pushed" test "$(origin_log %H)" = "$before"
+  expect "$1: the error says it stays pending" has log '^::error::the Haskell differential could not run, so nothing is recorded and toy/alice-x stays pending'
+}
+test_record_a_differential_that_could_not_run_records_nothing() {
   record_repo
-  rm diff/differential.json
-  echo '{"entry":{"status":"infra_failed"},"remove":null}' >fake/decision.json
-  expect "exit 0" run_record promotion
-  expect "infra_failed" test "$(jq -r .status fake/run-1.json)" = infra_failed
-  expect "reason" has fake/run-1.json '"differential: '
+  unlink diff/differential.json
+  record_could_not_run "no differential.json"
+  echo '{"ran":false,"ok":false,"detail":"no pinned executable: fetch failed"}' >diff/differential.json
+  record_could_not_run "ran false"
+  expect "the detail is in the error" has log 'fetch failed$'
+  echo '{"ran":false,"ok":null,"detail":"wrapper: not run"}' >diff/differential.json
+  record_could_not_run "ran false, ok null"
+  echo '"not an object"' >diff/differential.json
+  record_could_not_run "not an object"
 }
 
 test_record_cuts_the_differential_detail() {
@@ -1078,22 +1245,25 @@ test_record_cuts_the_differential_detail() {
 }
 
 test_record_rehearsal_exception() {
+  local rc=0
   record_repo
   echo '{"ran":false,"ok":null,"detail":"not run"}' >diff/differential.json
   (
     cd job && CB_REHEARSAL=1 SLUG=toy ID=alice-x STAGE=promotion LANDING=$LANDING BY=alice BY_ID=7 PR=5 \
       RUNS=$PWD/../runs DIFFERENTIAL=$PWD/../diff/differential.json SHA=$(git rev-parse HEAD) \
       "$CI/accept-record.sh"
-  ) >log 2>&1
+  ) >log 2>&1 || rc=$?
   if [ "$(uname -s)" = Darwin ]; then
+    expect "exit 0 on macOS" test "$rc" = 0
     expect "passes on macOS" test "$(jq -r .status fake/run-1.json)" = valid
     expect "with a warning" has log '^::warning::differential not run (macOS rehearsal)$'
   else
-    expect "fails elsewhere" test "$(jq -r .status fake/run-1.json)" = infra_failed
+    expect "elsewhere it fails" test "$rc" != 0
+    expect "elsewhere it records nothing" hasnt fake/cb.log '^record'
   fi
+  : >fake/cb.log
   echo '{"ran":false,"ok":null,"detail":"not run"}' >diff/differential.json
-  expect "without CB_REHEARSAL it fails" run_record promotion
-  expect "infra_failed" test "$(jq -r .status fake/run-1.json)" = infra_failed
+  record_could_not_run "without CB_REHEARSAL"
 }
 
 test_record_removes_a_rejected_patch() {
