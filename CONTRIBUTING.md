@@ -51,8 +51,10 @@ the workflows) is welcome after an issue. The Submission gate runs on every
 pull request into `main` and will comment that it is not a submission;
 that comment can be ignored (the run still counts toward your daily
 limit). The CI workflow tests such a pull request with its own copy of the
-workflows and scripts, a read-only token and no secrets. It is merged only
-after review by the code owner ([`.github/CODEOWNERS`](.github/CODEOWNERS)).
+workflows and scripts, a read-only token and no secrets. From anyone
+outside the repository, that CI run waits until the maintainer approves it;
+judging a submission never waits for approval. It is merged only after
+review by the code owner ([`.github/CODEOWNERS`](.github/CODEOWNERS)).
 
 Maintainer changes, including changes to a challenge's judge, its cases
 and the workflows, go through pull requests too, so every change to how
@@ -60,3 +62,6 @@ submissions are judged is visible and reviewable. The workflows' own
 writes to `main` come from two jobs only: Comment's, which records
 attempts and lands patch files, and Accept's, which records verdicts and
 deletes rejected patches.
+
+[`MAINTAINING.md`](MAINTAINING.md) is the maintainer's runbook: launching a
+challenge, a stuck patch, re-runs, changing a judge, bumping `cb`.
