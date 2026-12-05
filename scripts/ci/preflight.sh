@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Preflight's one job: the launch checks for one challenge, on a runner, before it opens (or
+# after the judge or the pin changes). Dispatched by a maintainer with the slug.
+#
+# Env: SLUG (the dispatch input; checked against RE_SLUG before anything runs). On a runner,
+# RUNNER_TEMP (off a runner it falls back to TMPDIR) and GITHUB_STEP_SUMMARY.
+# Working directory: anywhere in a checkout of main; it runs from the repository root.
+#
+# The steps, in order; every one runs, whatever happened to the ones before:
+#   cb-preflight   cb preflight SLUG --out preflight-out         preflight-out/SLUG.json
+#   setup          (cd challenges/SLUG && ./setup.sh)           (builds judge/bin/)
+#   fetch-uplc     judge/differential/fetch-uplc.sh RUNNER_TEMP/uplc   fetch-uplc.json
+#   run-ci         judge/differential/run-ci.sh <uplc> <uplc-judge>    run-ci.json (its last line)
+#   diff-seed-1    scripts/ci/differential.sh on baseline/program.flat.hex, seed 1
+#                                                               differential-seed-1.json
+#   diff-fresh     the same with a fresh random seed            differential-fresh.json
+#   crosscheck     judge/bin/cases --seed 7 --set verify --raw | python3 -I lms_ref.py --check -
+#                  (skipped when judge/crosscheck/lms_ref.py does not exist)   crosscheck.json
+#   koios          judge/cost-model/check-koios.sh               koios.json
+# Each step's whole output is also in preflight-out/<step>.log (and in the job log, grouped).
+# A table of the steps and their outcomes goes to $GITHUB_STEP_SUMMARY (stdout off a runner).
+#
+# Exit: 0 every step passed (a skipped cross-check counts as passed); 1 any step failed, named
+# in the ::error:: line. Off a Linux x86_64 runner fetch-uplc.sh refuses (exit 3), so run-ci and
+# both differentials cannot run either: that is expected on a laptop.
+set -euo pipefail
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/ci/lib.sh
+. "$here/lib.sh"
+
+need SLUG "$RE_SLUG"
+runner_hygiene
+
+root=$(CDPATH='' cd -- "$here/../.." && pwd)
+cd "$root"
+[ -f "challenges/$SLUG/challenge.toml" ] || die "no challenges/$SLUG/challenge.toml"
+
+j=$root/challenges/$SLUG/judge
+rt=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+rt=${rt%/}
+uplc=$rt/uplc/uplc-x86_64-linux-ghc96
+OUT=preflight-out
+mkdir -p "$OUT"
+
+seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
+valid "$seed" "$RE_NUM" || die "could not draw a seed"
+
+# Each s_* runs in a subshell with set -e; its stdout and stderr go to the log. A step that
+# writes a JSON file writes it itself.
+s_cb_preflight() { cb preflight "$SLUG" --out "$OUT"; }
+
+s_setup() { (cd "challenges/$SLUG" && ./setup.sh); }
+
+s_fetch_uplc() {
+  local rc=0
+  "$j/differential/fetch-uplc.sh" "$rt/uplc" >"$OUT/fetch-uplc.json" || rc=$?
+  cat "$OUT/fetch-uplc.json"
+  return "$rc"
+}
+
+s_run_ci() {
+  local rc=0
+  "$j/differential/run-ci.sh" "$uplc" "$j/bin/uplc-judge" >"$OUT/run-ci.out" || rc=$?
+  cat "$OUT/run-ci.out"
+  # The log always ends with one JSON summary line (run-ci.sh's header).
+  tail -n 1 "$OUT/run-ci.out" >"$OUT/run-ci.json"
+  rm -f "$OUT/run-ci.out"
+  return "$rc"
+}
+
+s_diff_seed_1() {
+  "$here/differential.sh" "$SLUG" "challenges/$SLUG/baseline/program.flat.hex" 1 "$uplc" \
+    "$OUT/differential-seed-1.json"
+}
+
+s_diff_fresh() {
+  "$here/differential.sh" "$SLUG" "challenges/$SLUG/baseline/program.flat.hex" "$seed" "$uplc" \
+    "$OUT/differential-fresh.json"
+}
+
+s_crosscheck() {
+  "$j/bin/cases" --seed 7 --set verify --raw |
+    python3 -I "$j/crosscheck/lms_ref.py" --check - >"$OUT/crosscheck.json"
+  cat "$OUT/crosscheck.json"
+}
+
+s_koios() {
+  local rc=0
+  "$j/cost-model/check-koios.sh" >"$OUT/koios.json" || rc=$?
+  cat "$OUT/koios.json"
+  return "$rc"
+}
+
+# outcome <step> <exit>: the word for the summary table.
+outcome() {
+  case "$1 $2" in
+    *' 0') echo passed ;;
+    'fetch-uplc 1') echo 'failed: size or sha256 mismatch' ;;
+    'fetch-uplc 3') echo 'refused: not a Linux x86_64 runner' ;;
+    'run-ci 1' | 'diff-seed-1 1' | 'diff-fresh 1') echo 'failed: disagreement' ;;
+    'run-ci 3' | 'diff-seed-1 3' | 'diff-fresh 3') echo 'failed: not run' ;;
+    'crosscheck 1') echo 'failed: mismatch' ;;
+    'koios 1') echo 'failed: mainnet differs from the pin' ;;
+    'koios 2') echo 'failed: could not compare' ;;
+    'fetch-uplc 2' | 'run-ci 2' | 'diff-seed-1 2' | 'diff-fresh 2') echo 'failed: error' ;;
+    *) echo failed ;;
+  esac
+}
+
+rows=''
+failed=''
+# step <name> <command shown> <function>: runs the function, logs it, records a table row (a
+# `|` in the command shown is written `\|`, for the Markdown table).
+step() {
+  local name=$1 shown=$2 fn=$3 rc
+  echo "::group::$name"
+  set +e
+  (
+    set -e
+    "$fn"
+  ) 2>&1 | tee "$OUT/$name.log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  echo "::endgroup::"
+  echo "-- $name: exit $rc"
+  [ "$rc" = 0 ] || failed="$failed $name"
+  rows="$rows| $name | \`$shown\` | $rc | $(outcome "$name" "$rc") |
+"
+}
+
+step cb-preflight "cb preflight $SLUG" s_cb_preflight
+step setup "challenges/$SLUG/setup.sh" s_setup
+step fetch-uplc "fetch-uplc.sh" s_fetch_uplc
+step run-ci "run-ci.sh" s_run_ci
+step diff-seed-1 "differential.sh, seed 1" s_diff_seed_1
+step diff-fresh "differential.sh, seed $seed" s_diff_fresh
+if [ -f "$j/crosscheck/lms_ref.py" ]; then
+  step crosscheck "cases --seed 7 --set verify --raw \| lms_ref.py --check -" s_crosscheck
+else
+  rows="$rows| crosscheck | \`lms_ref.py --check\` | - | skipped: no judge/crosscheck/lms_ref.py |
+"
+fi
+step koios "check-koios.sh" s_koios
+
+{
+  echo "## Preflight: $SLUG"
+  echo
+  echo "| Step | Command | Exit | Outcome |"
+  echo "|---|---|---|---|"
+  printf '%s' "$rows"
+  echo
+  if [ -n "$failed" ]; then
+    echo "Failed:$failed. Each step's output is in the \`preflight\` artifact."
+  else
+    echo "Every step passed."
+  fi
+} >>"${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+
+[ -z "$failed" ] || die "preflight $SLUG: failed:$failed"
+note "preflight $SLUG: every step passed"
