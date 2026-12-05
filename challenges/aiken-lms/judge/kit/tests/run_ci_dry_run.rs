@@ -735,6 +735,12 @@ fn the_sample_is_base_applied_to_toy_cases_a_and_e() {
             differential_dir().join(format!("sample/base-case-{case}.uplc")),
         )
         .unwrap();
+        // A maker replaces sample/ (README item 7): checked only while it is still the
+        // toy's (it carries the toy marker). aiken-lms pins its own samples in
+        // harness/tests/differential_files.rs.
+        if !text.contains(concat!("[", "KIT-TOY", "]")) {
+            continue;
+        }
         let sample = import(&text, &d.0, case);
         let applied =
             with_programs(&[&base], move |ps| apply(&ps[0], &args).to_flat().unwrap()).unwrap();

@@ -263,13 +263,14 @@ generic harness (`harness/src/lib.rs`, `src/bin/verify.rs`,
 reference, the cost model and the cases are the maintainer's. A submission
 changes only `program.flat.hex` and `src/`.
 
-Some files still describe the kit's toy, not aiken-lms: the Haskell
-differential's toy programs and cases (`judge/differential/programs/`,
-`toy-cases.json`, `sample/` and the toy's expected results in `run-ci.sh`).
-The expected results in `run-ci.sh` and the sample programs carry the
-marker KIT-TOY in square brackets; `cb preflight` (from `cb` 0.2.0) lists every file that
-carries it, as a warning while `status` is `draft` and as a failure once it
-is `open`.
+No file describes the kit's toy any more. The Haskell differential's fixed
+inputs are aiken-lms's own: `judge/differential/programs/` holds the
+baseline and the six broken programs of `preflight/broken/`,
+`toy-cases.json` (the kit's file name) five verify cases of seed 1,
+`sample/` the baseline applied to two of them, and `run-ci.sh` the judge's
+results for those two; `judge/harness/tests/differential_files.rs` pins all
+of it. No file carries the kit's toy marker (KIT-TOY in square brackets),
+which `cb preflight` (from `cb` 0.2.0) reports as a placeholder.
 
 ## Layout
 
@@ -350,9 +351,9 @@ is `open`.
    "broken: …"` (see `SUBMITTING.md`), which write its `Challenge:` line, then
    move it from `submissions/<id>.patch` to `preflight/broken/<name>.patch`.
 7. `judge/differential/programs/`, `toy-cases.json` and `sample/`, and the
-   toy's expected results in `run-ci.sh` (`sample/` and `run-ci.sh` carry
-   the KIT-TOY marker, in square brackets; `programs/` and `toy-cases.json`
-   cannot): the programs and cases the Haskell differential runs. The differential runs
+   expected results in `run-ci.sh` (in the kit as shipped, `sample/` and
+   `run-ci.sh` carry the KIT-TOY marker, in square brackets; aiken-lms has
+   replaced all four): the programs and cases the Haskell differential runs. The differential runs
    on the kit's fixed programs and probes in the builder's CI
    (`Ryun1/auto-research-challenge-builder`) and, in a challenge, only if
    that challenge's own workflows run it. It never sees a submission unless

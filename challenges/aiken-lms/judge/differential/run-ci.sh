@@ -3,9 +3,10 @@
 #
 # The log (stdout) is meant to be read from the Actions page alone. In order:
 #   1. the executable: its sha256 against uplc.pin, and its --version output;
-#   2. a raw sample: BASE on toy cases a and e (sample/*.uplc, the same applied
-#      programs the judge builds), run directly the way the judge runs the
-#      executable, each with its command line, exit status, stdout and stderr;
+#   2. a raw sample: the baseline on cases a (salted.0) and e (header.0) of
+#      toy-cases.json (sample/*.uplc, the same applied programs the judge
+#      builds), run directly the way the judge runs the executable, each
+#      with its command line, exit status, stdout and stderr;
 #   3. divergence probes: divergence/<label>.uplc in the order of
 #      divergence-probes.txt (rows 4 and 5 first), one `uplc-judge
 #      differential --raw` run each. One line per probe: row, label, what ours
@@ -61,8 +62,8 @@
 # only if every run ends just under its timeout. The judge kills a case at
 # 120 s and a direct run here is killed at DIRECT_LIMIT = 30 s. Section 1:
 # 30 s; section 2: 2 x 30 s; section 3: 122 probes x (120 s + 30 s), 305 min;
-# section 4: 6 programs x 5 cases + 6 probes = 36 cases x 120 s, 72 min;
-# section 4b: the wrapper's 4 cases x 120 s, 8 min. In all about 6.4 h, so
+# section 4: 7 programs x 5 cases + 6 probes = 41 cases x 120 s, 82 min;
+# section 4b: the wrapper's 4 cases x 120 s, 8 min. In all about 6.6 h, so
 # the CI job's 30-minute timeout is the real bound (the
 # first timeout in section 3 ends it, so in practice 150 s there). A
 # looping program costs one timeout in section 3 (it ends the section) and
@@ -243,11 +244,12 @@ if [ "$direct_ok" = 1 ]; then
 fi
 
 # ---- 2. a raw sample --------------------------------------------------------
-# [KIT-TOY] The two lines below name the toy's BASE program, its cases a and e
-# and the judge's own results for them; sample/base-case-{a,e}.uplc are the
-# same toy programs. A challenge replaces them with its own.
-echo "== 2. raw sample: BASE (programs/base.flat.hex) on toy cases a (I 2, I 3) and e (B #00, I 1) =="
-echo "  ours: case a returns (con integer 5) at cpu 548004, mem 2068; case e fails at cpu 20844, mem 132"
+# The two lines below name the baseline, the two cases of toy-cases.json that
+# sample/base-case-{a,e}.uplc apply it to, and the judge's own results for
+# them (harness/tests/differential_files.rs pins the samples; the numbers are
+# `uplc-judge eval` on them).
+echo "== 2. raw sample: the baseline (programs/baseline.flat.hex) on case a = salted.0 (a valid signature, leaf 612) and case e = header.0 (a refused header) =="
+echo "  ours: case a returns (con integer 612) at cpu 3272772622, mem 6312817; case e returns (con integer -1) at cpu 4682129, mem 12035"
 if [ "$direct_ok" = 1 ]; then
   for c in a e; do
     sample="$here/sample/base-case-$c.uplc"
@@ -341,7 +343,7 @@ divergence row $row $label: report.pl failed on the judge's output"
 done 3< "$tmp/divergence-probes"
 
 # ---- 4. agreement -----------------------------------------------------------
-echo "== 4. agreement: the toy programs on toy-cases.json, then the probes =="
+echo "== 4. agreement: the baseline and the broken programs on toy-cases.json, then the probes =="
 runs=0
 agreed=0
 worst=0
