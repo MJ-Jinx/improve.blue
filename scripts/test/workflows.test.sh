@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The workflow rules, checked on the parsed YAML of every .github/workflows/*.yml (and *.yaml).
 #
-#   workflows.test.sh              check .github/workflows, then run the self-test
+#   workflows.test.sh              check .github/workflows (each file must also be byte-identical to
+#                                  its copy in fixtures/workflows/good/), then run the self-test
 #   workflows.test.sh --dir D      check the workflow files in D only
 #   workflows.test.sh --self-test  run the checker over scripts/test/fixtures/workflows/*/ only
 #
@@ -19,16 +20,19 @@
 # W3  every workflow has a top-level `permissions`.
 # W4  every job has `runs-on: ubuntu-24.04`.
 # W5  every actions/checkout has `persist-credentials: false`, except the `ssh-key` steps, which may
-#     appear only in comment.yml job comment and accept.yml job record, and only with `ref: main`.
+#     appear only in comment.yml job comment and accept.yml job record, and only with `ref: main`;
+#     those two deploy-key jobs have exactly one checkout step.
 # W6  triggers: the key is literally `on`; every trigger is one of the six policy events; the file is
-#     one of the six in FILES and its `name` and trigger set are exactly its row (so names are unique,
-#     and the privileged jobs below run only on their file's triggers).
+#     one of the six in FILES and its `name` and whole parsed `on:` value (events, types, branches,
+#     paths, workflows, crons, dispatch inputs) equal its row exactly (so names are unique, and the
+#     privileged jobs below run only on their file's triggers).
 # W7  `environment: results` only in comment.yml/comment and accept.yml/record (and `github-pages`
 #     only in site.yml/deploy); `secrets` only as those two jobs' checkout `ssh-key`.
 # W8  submission.yml (and any pull_request_target workflow): no `secrets`, no `environment`, and no
 #     permission other than `contents: read` (plus `actions: read` in its gate job).
 # W9  no file contains pull_request.title, pull_request.body, head_commit.message, head.ref, head.label,
-#     head_ref, head_branch or workflow_run.display_title, except the exact entries in TEXT_ALLOWED.
+#     head_ref, head_branch or workflow_run.display_title, except the exact scalar nodes in
+#     TEXT_ALLOWED (the node only: not its line, a flow-mapping neighbour or a comment after it).
 #     W9 matches literal text only (lower-cased, ['x'] and [0] read as .x and .0). It does NOT catch
 #     toJSON(github.event), format()-built indexes, github.event.commits[*] fields, a script reading
 #     $GITHUB_EVENT_PATH, or an `env:` value that a script then uses unquoted.
@@ -45,12 +49,20 @@
 # W13 the PR head's values (pull_request.head.*, github.head_ref, workflow_run.head_*,
 #     workflow_run.pull_requests[n].head.*) appear only inside an `env:` block.
 # W14 action inputs: each pinned action takes only the `with:` keys in INPUTS. download-artifact: a
-#     `github-token` only as `${{ github.token }}`; in the deploy-key jobs its `path` is under
-#     `${{ runner.temp }}/`. upload-artifact: every `path` line is relative (or under
-#     `${{ runner.temp }}/`), with no other expression and no `..`.
-# W15 a workflow_run workflow fed by Submission carries the guard
-#     `github.event.workflow_run.event == 'pull_request_target'` on every job: as its `if` (alone, or
-#     followed by ` && ` and no `||`), or by needing a guarded job without always()/cancelled()/failure().
+#     `github-token` only as `${{ github.token }}`. Every download and upload `path` (each line) is a
+#     literal of [A-Za-z0-9._-] segments, with no `.`/`..` segment and no expression except a leading
+#     `${{ runner.temp }}/`; in the deploy-key jobs a download path must start with it, and there is no
+#     upload-artifact step at all (checkout leaves the ssh key in the runner temp dir).
+# W15 a workflow_run workflow that holds a deploy-key job: each job in GUARDS has exactly its `if`, and
+#     every other job needs a guarded job and has no status-check function (success/always/cancelled/
+#     failure) in its `if`, so it is skipped whenever the guard skips.
+#
+# What this test does NOT promise (no rules are planned for these):
+#   - `run:` text without `${{` is never inspected: a script run from $RUNNER_TEMP, or an unquoted
+#     $VAR in a run line, passes;
+#   - the scripts under scripts/ci/ are out of its sight: what they do with their env is theirs;
+#   - site.yml's workflow_run trigger is unguarded by design (it only rebuilds `main`);
+#   - W9's limits, above.
 set -euo pipefail
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -85,14 +97,36 @@ JOB_KEYS = %w[name needs if runs-on environment timeout-minutes permissions outp
               strategy env continue-on-error steps].freeze
 STEP_KEYS = %w[id name if uses with run env shell working-directory timeout-minutes
                continue-on-error].freeze
-# The workflow files there may be, each with its `name` and its exact set of triggers.
+# The workflow files there may be, each with its `name` and its whole `on:` value, exactly as parsed.
+NO_RESULTS = ['challenges/*/submissions/**', 'challenges/*/results.jsonl'].freeze
 FILES = {
-  'submission.yml' => ['Submission', %w[pull_request_target]],
-  'comment.yml' => ['Comment', %w[workflow_run]],
-  'accept.yml' => ['Accept', %w[push schedule workflow_dispatch]],
-  'site.yml' => ['Site', %w[push workflow_run schedule workflow_dispatch]],
-  'preflight.yml' => ['Preflight', %w[workflow_dispatch]],
-  'ci.yml' => ['CI', %w[pull_request push]]
+  'submission.yml' => ['Submission', {
+    'pull_request_target' => { 'types' => %w[opened synchronize reopened], 'branches' => %w[main] }
+  }],
+  'comment.yml' => ['Comment', {
+    'workflow_run' => { 'workflows' => %w[Submission], 'types' => %w[completed] }
+  }],
+  'accept.yml' => ['Accept', {
+    'push' => { 'branches' => %w[main], 'paths' => ['challenges/*/submissions/*.patch'] },
+    'schedule' => [{ 'cron' => '23 5 * * *' }],
+    'workflow_dispatch' => { 'inputs' => { 'baseline' => {
+      'description' => "record this challenge's baseline (slug); leave empty to drain",
+      'required' => false, 'default' => ''
+    } } }
+  }],
+  'site.yml' => ['Site', {
+    'push' => { 'branches' => %w[main], 'paths-ignore' => NO_RESULTS },
+    'workflow_run' => { 'workflows' => %w[Comment Accept], 'types' => %w[completed] },
+    'schedule' => [{ 'cron' => '41 5 * * *' }],
+    'workflow_dispatch' => nil
+  }],
+  'preflight.yml' => ['Preflight', {
+    'workflow_dispatch' => { 'inputs' => { 'slug' => { 'description' => 'challenges/<slug>', 'required' => true } } }
+  }],
+  'ci.yml' => ['CI', {
+    'pull_request' => { 'paths-ignore' => NO_RESULTS },
+    'push' => { 'branches' => %w[main], 'paths-ignore' => NO_RESULTS }
+  }]
 }.freeze
 # The `with:` keys each pinned action may take (`repository` on checkout is W10's to refuse).
 INPUTS = {
@@ -103,7 +137,13 @@ INPUTS = {
   'actions/deploy-pages' => []
 }.freeze
 RUNNER_TEMP = '${{ runner.temp }}/'.freeze
-GUARD = "github.event.workflow_run.event == 'pull_request_target'".freeze
+# A literal relative path: segments of [A-Za-z0-9._-], none of them `.` or `..`, an optional final `/`.
+LITERAL_PATH = %r{\A(?!.*(?:\A|/)\.{1,2}(?:/|\z))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/?\z}.freeze
+# In a workflow_run workflow with a deploy-key job: the jobs that carry the guard, and its exact text.
+GUARDS = {
+  'comment.yml' => { 'resolve' => "github.event.workflow_run.event == 'pull_request_target'" }
+}.freeze
+STATUS_FUNCTION = /\b(success|always|cancelled|failure)\s*\(/i.freeze
 # Where `${{ }}` may appear: these keys, and everything beneath them.
 EXPR_TOP = %w[concurrency env].freeze
 EXPR_JOB = %w[if runs-on environment concurrency outputs env].freeze
@@ -415,6 +455,10 @@ end
 def w5_checkout_credentials(wf)
   f = []
   jobs(wf).each do |id, job|
+    n = steps(job).count { |st, _| checkout?(st) }
+    if PRIVILEGED.include?([wf.file, id]) && n != 1
+      f << Fail.new('W5', wf.file, id, nil, "#{n} checkout steps in a deploy-key job: exactly one")
+    end
     steps(job).each do |step, i|
       next unless checkout?(step)
 
@@ -442,12 +486,12 @@ def w6_triggers(wf)
   t = triggers(wf)
   add.call('no triggers') if t.empty?
   t.reject { |e| EVENTS.include?(e) }.each { |e| add.call("trigger #{e.inspect} is not one of the policy events") }
-  name, row = FILES[wf.file]
-  if row.nil?
+  name, on = FILES[wf.file]
+  if on.nil?
     add.call("not one of the workflow files #{FILES.keys.join(', ')}")
   else
     add.call("name #{wf.data['name'].inspect}, expected #{name.inspect}") unless wf.data['name'] == name
-    add.call("triggers #{t.sort.join(', ')}, expected #{row.sort.join(', ')}") unless t.sort == row.sort
+    add.call("`on:` is #{wf.data['on'].inspect}, expected exactly #{on.inspect}") unless wf.data['on'] == on
   end
   f
 end
@@ -512,10 +556,7 @@ end
 
 def w9_untrusted_text(wf)
   f = []
-  allowed = text_allowed_lines(wf)
-  wf.text.lines.each_with_index do |line, i|
-    next if allowed.include?(i)
-
+  blank_allowed(wf).lines.each_with_index do |line, i|
     n = normal(line)
     UNTRUSTED_TEXT.each do |needle|
       f << Fail.new('W9', wf.file, nil, nil, "line #{i + 1} contains #{needle}") if n.include?(needle)
@@ -524,16 +565,30 @@ def w9_untrusted_text(wf)
   f
 end
 
-# Source lines (0-based) holding a TEXT_ALLOWED value, exactly, at its place.
-def text_allowed_lines(wf)
-  TEXT_ALLOWED.select { |file, _, _, _| file == wf.file }.flat_map do |_, job, key, value|
+# The file's text with each TEXT_ALLOWED pair (its key and exact value, at its place) blanked out: only
+# those two nodes are exempt, not their line, a flow-mapping neighbour or a comment after them.
+def blank_allowed(wf)
+  lines = wf.text.lines.map(&:dup)
+  TEXT_ALLOWED.select { |file, _, _, _| file == wf.file }.each do |_, job, key, value|
     steps_node = ast_get(ast_get(ast_get(wf.ast, 'jobs'), job), 'steps')
-    next [] unless steps_node.is_a?(Psych::Nodes::Sequence)
+    next unless steps_node.is_a?(Psych::Nodes::Sequence)
 
-    steps_node.children.map { |st| ast_get(ast_get(st, 'env'), key) }
-              .select { |n| n.is_a?(Psych::Nodes::Scalar) && n.value == value && n.start_line == n.end_line }
-              .map(&:start_line)
+    steps_node.children.each do |st|
+      env = ast_get(st, 'env')
+      next unless env.is_a?(Psych::Nodes::Mapping)
+
+      env.children.each_slice(2) do |k, v|
+        next unless k.is_a?(Psych::Nodes::Scalar) && k.value == key && v.is_a?(Psych::Nodes::Scalar) && v.value == value
+
+        [k, v].each do |n| # the key's name is untrusted text too (HEAD_BRANCH)
+          next unless n.start_line == n.end_line
+
+          lines[n.start_line][n.start_column...n.end_column] = ' ' * (n.end_column - n.start_column)
+        end
+      end
+    end
   end
+  lines.join
 end
 
 # submission.yml's gate job hands its `base` output straight from step `gate`, which runs gate.sh.
@@ -542,7 +597,7 @@ def gate_base_pinned?(wf)
   return false unless gate && gate['outputs'].is_a?(Hash) &&
                       gate['outputs']['base'] == '${{ steps.gate.outputs.base }}'
 
-  named = steps(gate).map(&:first).select { |st| st['id'] == 'gate' }
+  named = steps(gate).map(&:first).select { |st| st['id'].to_s.casecmp('gate').zero? }
   named.size == 1 && named[0]['run'] == 'scripts/ci/gate.sh'
 end
 
@@ -651,14 +706,16 @@ def w14_action_inputs(wf)
         if with.key?('github-token') && with['github-token'] != '${{ github.token }}'
           add.call('download-artifact `github-token` other than ${{ github.token }}')
         end
-        if PRIVILEGED.include?([wf.file, id]) && !with['path'].to_s.start_with?(RUNNER_TEMP)
-          add.call("download into #{with['path'].inspect} in a deploy-key job: only under #{RUNNER_TEMP}")
+        path = with['path']
+        if PRIVILEGED.include?([wf.file, id]) && !(path.is_a?(String) && path.start_with?(RUNNER_TEMP))
+          add.call("download into #{path.inspect} in a deploy-key job: only under #{RUNNER_TEMP}")
+        elsif with.key?('path') && !literal_path?(path)
+          add.call("download path #{path.inspect}: a literal (#{RUNNER_TEMP} allowed first), no `..`")
         end
       when 'actions/upload-artifact'
+        add.call('upload-artifact in a deploy-key job') if PRIVILEGED.include?([wf.file, id])
         with['path'].to_s.lines.map(&:strip).reject(&:empty?).each do |p|
-          rest = p.start_with?(RUNNER_TEMP) ? p[RUNNER_TEMP.size..-1] : p
-          bad = rest.include?('${{') || rest.start_with?('/', '~') || rest.split('/').include?('..')
-          add.call("upload path #{p.inspect}: relative, or under #{RUNNER_TEMP}, without `..`") if bad
+          add.call("upload path #{p.inspect}: a literal (#{RUNNER_TEMP} allowed first), no `..`") unless literal_path?(p)
         end
         add.call('upload-artifact without `path`') if with['path'].to_s.strip.empty?
       end
@@ -667,33 +724,36 @@ def w14_action_inputs(wf)
   f
 end
 
-def w15_workflow_run_guard(wf)
-  on = wf.data['on']
-  wr = on.is_a?(Hash) ? on['workflow_run'] : nil
-  feeds = wr.is_a?(Hash) ? Array(wr['workflows']) : []
-  return [] unless triggers(wf).include?('workflow_run') && (feeds.include?('Submission') || !wr.is_a?(Hash))
+# `${{ runner.temp }}/` at most once, at the start, then a literal relative path.
+def literal_path?(path)
+  return false unless path.is_a?(String)
 
+  rest = path.start_with?(RUNNER_TEMP) ? path[RUNNER_TEMP.size..-1] : path
+  rest.match?(LITERAL_PATH)
+end
+
+# A workflow_run workflow holding a deploy-key job: the GUARDS jobs carry their exact `if`, and every
+# other job needs a guarded job and uses no status-check function (so it is skipped with it).
+def w15_workflow_run_guard(wf)
   all = jobs(wf)
-  guarded = all.keys.select { |id| guard_if?(all[id]['if']) }
+  return [] unless triggers(wf).include?('workflow_run') && all.keys.any? { |id| PRIVILEGED.include?([wf.file, id]) }
+
+  want = GUARDS.fetch(wf.file, {})
+  f = want.reject { |id, cond| all[id] && all[id]['if'] == cond }.map do |id, cond|
+    Fail.new('W15', wf.file, id, nil, "the guard job's `if` is not exactly `#{cond}`")
+  end
+  guarded = want.keys.select { |id| all[id] && all[id]['if'] == want[id] }
   loop do
-    more = all.keys.reject { |id| guarded.include?(id) }.select do |id|
-      needs = Array(all[id]['needs'])
-      !needs.empty? && (needs & guarded).any? && all[id]['if'].to_s !~ /always\(|cancelled\(|failure\(/
+    more = (all.keys - guarded).select do |id|
+      (Array(all[id]['needs']) & guarded).any? && all[id]['if'].to_s !~ STATUS_FUNCTION
     end
     break if more.empty?
 
     guarded.concat(more)
   end
-  (all.keys - guarded).map do |id|
-    Fail.new('W15', wf.file, id, nil, "job runs without the guard `#{GUARD}`")
+  f + (all.keys - guarded - want.keys).map do |id|
+    Fail.new('W15', wf.file, id, nil, 'job does not inherit the guard (needs a guarded job, no status-check function)')
   end
-end
-
-def guard_if?(cond)
-  return false unless cond.is_a?(String)
-  return true if cond == GUARD
-
-  cond.start_with?("#{GUARD} && ") && !cond.include?('||')
 end
 
 RULES = %i[w0_structure w1_pinned_actions w2_no_expressions_in_scripts w3_top_level_permissions
@@ -741,6 +801,26 @@ fail() {
   FAILS=$((FAILS + 1))
 }
 
+# compare_to_good DIR: every file in DIR is byte-identical to fixtures/workflows/good/<name>, so a
+# workflow change is always a visible fixture change. Prints a W0 line per difference.
+compare_to_good() {
+  local f name bad=0
+  for f in "$1"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name=$(basename "$f")
+    if [ ! -f "$FIXTURES/good/$name" ]; then
+      echo "W0 $name: no copy in scripts/test/fixtures/workflows/good/"
+      bad=1
+    elif ! cmp -s "$f" "$FIXTURES/good/$name"; then
+      echo "W0 $name: differs from scripts/test/fixtures/workflows/good/$name"
+      bad=1
+    else
+      echo "ok $name is identical to its good/ copy"
+    fi
+  done
+  return "$bad"
+}
+
 # Every fixture case must make exactly its expected rules fire (none, and exit 0, for the good one),
 # and every rule must be shown to fire on its own in at least one case.
 self_test() {
@@ -772,6 +852,26 @@ self_test() {
   for rule in W0 W1 W2 W3 W4 W5 W6 W7 W8 W9 W10 W11 W12 W13 W14 W15; do
     case "$covered" in *" $rule "*) ;; *) fail "no fixture fires $rule alone" ;; esac
   done
+  copies=$(mktemp -d "${TMPDIR:-/tmp}/workflows-test.XXXXXX")
+  cp "$FIXTURES/good/submission.yml" "$copies/"
+  if compare_to_good "$copies" >/dev/null; then
+    echo 'ok good/ comparison passes an identical copy'
+  else fail 'good/ comparison refused an identical copy'; fi
+  printf '# changed\n' >>"$copies/submission.yml"
+  if out=$(compare_to_good "$copies"); then
+    fail 'good/ comparison passed a changed copy'
+  else
+    case "$out" in *'W0 submission.yml: differs'*) echo 'ok good/ comparison refuses a changed copy' ;; *) fail "good/ comparison: $out" ;; esac
+  fi
+  cp "$FIXTURES/good/submission.yml" "$copies/submission.yml"
+  cp "$FIXTURES/good/submission.yml" "$copies/extra.yml"
+  if out=$(compare_to_good "$copies"); then
+    fail 'good/ comparison passed a file with no copy'
+  else
+    case "$out" in *'W0 extra.yml: no copy'*) echo 'ok good/ comparison refuses a file with no copy' ;; *) fail "good/ comparison: $out" ;; esac
+  fi
+  rm -f "$copies/submission.yml" "$copies/extra.yml"
+  rmdir "$copies"
   empty=$(mktemp -d "${TMPDIR:-/tmp}/workflows-test.XXXXXX")
   set +e
   out=$(check "$empty")
@@ -795,6 +895,7 @@ case "${1:-}" in
   if check "$REPO/.github/workflows"; then
     echo 'ok .github/workflows'
   else fail '.github/workflows'; fi
+  compare_to_good "$REPO/.github/workflows" || fail 'workflow files differ from their good/ copies'
   self_test
   ;;
 *)

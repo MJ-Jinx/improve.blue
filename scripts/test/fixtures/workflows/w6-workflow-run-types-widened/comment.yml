@@ -2,12 +2,13 @@ name: Comment
 on:
   workflow_run:
     workflows: [Submission]
-    types: [completed]
+    types: [requested, completed]
 permissions:
   contents: read
 jobs:
   resolve:
     runs-on: ubuntu-24.04
+    if: github.event.workflow_run.event == 'pull_request_target'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

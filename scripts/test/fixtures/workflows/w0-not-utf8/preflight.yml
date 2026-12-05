@@ -2,6 +2,10 @@
 name: Preflight
 on:
   workflow_dispatch:
+    inputs:
+      slug:
+        description: challenges/<slug>
+        required: true
 permissions:
   contents: read
 jobs:

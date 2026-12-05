@@ -1,6 +1,10 @@
 name: Preflight
 on:
   workflow_dispatch:
+    inputs:
+      slug:
+        description: challenges/<slug>
+        required: true
 jobs:
   build:
     runs-on: ubuntu-24.04

@@ -1,0 +1,27 @@
+name: Comment
+on:
+  workflow_run:
+    workflows: [Submission]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: github.event.workflow_run.event == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: scripts/x.sh
+  comment:
+    runs-on: ubuntu-24.04
+    needs: resolve
+    environment: results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          ssh-key: ${{ secrets.RESULTS_DEPLOY_KEY }}
+      - run: scripts/x.sh
+  other:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: scripts/x.sh
