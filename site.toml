@@ -1,0 +1,21 @@
+[site]
+title = "Cardano post-quantum challenges"
+intro = "Make post-quantum signature checks cheap enough to use on Cardano mainnet today. Anyone can enter from a fork; every attempt is scored in public."
+repo = "Ryun1/cardano-pq-challenges"
+accent = "#5b3fd1"
+accent_dark = "#b4a6ff"
+setup = ["scripts/get-cb.sh"]
+
+[[upcoming]]
+slug = "plutus-slh-dsa"
+title = "SLH-DSA-SHA2-128s verification in Plutus V3"
+one_line = "Verify a stateless post-quantum signature on mainnet today, using only sha2_256."
+when = "After aiken-lms"
+link = "https://github.com/Ryun1/auto-research-challenge-builder/issues/121"
+
+[[upcoming]]
+slug = "zkposp-guest-cycles"
+title = "Cheaper key-ownership proofs in OpenVM (CIP-0197)"
+one_line = "Cut the zkVM execution cost of proving you own a Cardano key without revealing it."
+when = "Later"
+link = "https://github.com/Ryun1/auto-research-challenge-builder/issues/123"
