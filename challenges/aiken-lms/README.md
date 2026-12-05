@@ -117,7 +117,10 @@ validator: `fidelity_wrapper_fee` (and its execution part,
 `fidelity_wrapper_exec_fee`), in lovelace. It is reported on the site and
 **never ranked**: `fee_ratio` alone decides the score, and a candidate that
 fails inside the wrapper still scores (the metric is then `null` with
-`fidelity_wrapper_error`, for example `case 0: expected unit, got …`).
+`fidelity_wrapper_error`, for example `case 0: expected unit, got …`). The
+one exception is the judge's memory cap (`memory-limit`) or its death
+(`judge-died`) during the wrapper's runs: either rejects the submission, as
+in any other phase (see "The wrapper" below).
 
 The wrapper (`judge/wrapper/wrapper.uplc`, 210 bytes of flat) is a
 *stateful lock*: a Plutus V3 spending validator `λf. λctx. …` that the
@@ -127,7 +130,10 @@ judge applies to the candidate as `f`. The locked output's inline datum is
 1. reads `ctx = Constr 0 [txInfo, redeemer, scriptInfo]` with `scriptInfo =
    Constr 1 [ownRef, Constr 0 [datum]]` and `datum = Constr 0 [B pk, I
    next_index]`; it refuses any purpose other than spending (a `scriptInfo`
-   tag other than 1) and a spend without a datum;
+   tag other than 1) and a spend without a datum. It reads fields 0 and 1
+   of the datum only: the datum's constructor tag is not checked and extra
+   fields are ignored (no security effect: step 6 requires the continuing
+   output to carry the normal form);
 2. takes `outputs`, field 2 of `txInfo`;
 3. computes `msg = blake2b_256(serialiseData(listData [ownRef, listData
    outputs]))`;
@@ -143,7 +149,13 @@ So a spend is accepted only with a valid signature over the outputs and
 the spent input's reference, at a leaf no earlier than the lock's counter
 (and never on a verifier's −1),
 and only if the lock is carried on with the counter past that leaf: a
-one-time-signature leaf cannot be used twice.
+leaf cannot unlock this UTxO's chain twice. The counter is per UTxO, not
+per key: several UTxOs locked under one key each accept the same leaf once
+(each with its own `ownRef`, so the one-time key signs two messages, after
+which anyone can forge at that leaf against any other UTxO whose counter
+is at most that leaf), and one transaction can spend two of them with one
+leaf and one continuing output. Keep one UTxO per key, or bind the lock
+with a thread token.
 
 The cases are `iface::wrapper_cases(seed)` (seed from `CB_SEED`, salted
 with `0x5752_4150`, a fresh key): four spends, each with one input (the
@@ -154,7 +166,9 @@ at exactly `next_index`). `judge/bin/wrapper-cases --seed <n>` prints them.
 `harness/tests/lms_wrapper.rs` checks that the baseline inside the wrapper
 accepts every case and that the wrapper refuses a spend whose counter is
 past the leaf, whose new datum is wrong, whose outputs changed after
-signing, or whose signature is at another leaf.
+signing, whose signature is at another leaf, whose `ownRef` changed after
+signing, or on which the verifier answers −1 under a negative counter; and
+a context whose purpose is not spending, or that spends without a datum.
 
 Measured with the baseline (= the reference), on `wrapper_cases(1)` (pinned
 in `lms_wrapper.rs`):
@@ -178,6 +192,16 @@ What the wrapper is **not**:
   lock, or anything about the other inputs or the validity range. (A lock
   created with a negative counter is spendable from leaf 0, but never on a
   verifier's −1.)
+- Its counter is per UTxO. Nothing ties together the UTxOs at the lock's
+  address under one key: each accepts the same leaf once, and one
+  transaction can spend two of them with one leaf and a single continuing
+  output (double satisfaction; the continuing output's value is not
+  checked). No third party can move funds, since every signature commits to
+  `ownRef` and all the outputs. Keep one UTxO per key, or bind the lock with
+  a thread token.
+- `LMS_SHA256_M32_H10` has 1,024 leaves (0 to 1023): a lock whose counter
+  reaches 1,024 can never be spent again, so only the minimum ada belongs
+  in the last continuing output.
 - Its contexts are mocks built by the judge (see "The wrapper" below): the
   transaction ids, hashes and amounts are drawn from the seed, and the
   fee measured is the script part only, not a transaction's size-based fee.

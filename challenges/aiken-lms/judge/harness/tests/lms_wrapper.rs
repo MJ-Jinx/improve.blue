@@ -301,6 +301,43 @@ fn a_negative_index_never_unlocks() {
     assert_eq!(got[1], Outcome::Unit);
 }
 
+/// (e) The spent input's reference changed after signing (`own_ref.index`
+/// 1): the signature no longer covers it, so the verifier answers -1 and
+/// the wrapper refuses; the same spend re-signed over the new reference
+/// unlocks.
+#[test]
+fn the_wrapper_refuses_another_own_ref() {
+    let (mut key, spends) = lock_spends(1);
+    let mut moved = spends[0].clone();
+    moved.context.own_ref.index = 1;
+    moved.context.inputs[0].0.index = 1;
+    let mut control = moved.clone();
+    let msg = lock_message(&control.context.own_ref, &control.context.outputs);
+    control.context.redeemer = data::bytes(&key.sign_at(control.q, &msg));
+    let all = [moved, control];
+    let bare: Vec<Outcome> = bare(&all).into_iter().map(|(o, _, _)| o).collect();
+    assert_eq!(
+        bare,
+        [Outcome::Int((-1).into()), Outcome::Int(spends[0].q.into())]
+    );
+    let got = wrapped(&all);
+    assert!(refused(&got[0]), "{:?}", got[0]);
+    assert_eq!(got[1], Outcome::Unit);
+}
+
+/// Step 1: a spend without a datum (`Nothing = Constr 1 []` in the script
+/// info) is an error, before the candidate is called.
+#[test]
+fn the_wrapper_refuses_a_spend_without_a_datum() {
+    let (_, spends) = lock_spends(1);
+    let mut none = spends[0].context.clone();
+    none.datum = None;
+    let ctx = none.to_data();
+    assert_eq!(fields(&fields(&ctx)[2])[1], data::constr(1, vec![]));
+    let got = wrapped_data(vec![ctx]);
+    assert!(refused(&got[0]), "{:?}", got[0]);
+}
+
 /// Step 1: the script info must be `SpendingScript` (`Constr 1`); the same
 /// fields under another purpose's tag are refused.
 #[test]

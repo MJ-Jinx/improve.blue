@@ -731,8 +731,8 @@ pub fn lock_spends(seed: u64) -> (Key, Vec<LockSpend>) {
 /// stateful lock ([`lock_spends`]). The wrapper reads the lock's datum
 /// `Constr 0 [B pk, I next_index]`, computes the message with
 /// [`lock_message`], calls the candidate on `(pk, B message, redeemer)`, and
-/// accepts only if it returns some `i >= next_index` and the first output's
-/// inline datum is `Constr 0 [B pk, I (i + 1)]`. The redeemer is
+/// accepts only if it returns some `i >= next_index` and `i >= 0` and the
+/// first output's inline datum is `Constr 0 [B pk, I (i + 1)]`. The redeemer is
 /// `B signature`, signed at leaf q over the message.
 pub fn wrapper_cases(seed: u64) -> Vec<WrapperCase> {
     lock_spends(seed)
