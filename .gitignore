@@ -11,3 +11,4 @@ challenges/*/judge/target/
 challenges/*/baseline/src/build/
 challenges/*/baseline/src/aiken.lock
 score.json
+preflight-out/

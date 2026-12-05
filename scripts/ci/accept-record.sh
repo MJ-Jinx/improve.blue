@@ -57,6 +57,7 @@ done
 if [ "$STAGE" = promotion ]; then
   f=${DIFFERENTIAL:-}
   pass=false
+  passed_as='ran and agreed'
   detail='the differential job left no differential.json'
   if [ -n "$f" ] && regular "$f" && jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
     detail=$(jq -r '.detail // "no detail" | tostring' "$f")
@@ -66,10 +67,11 @@ if [ "$STAGE" = promotion ]; then
       [ "$(jq -r '.ran == false' "$f")" = true ]; then
       warn "differential not run (macOS rehearsal)"
       pass=true
+      passed_as='accepted without a run (macOS rehearsal only)'
     fi
   fi
   if $pass; then
-    note "differential: ran and agreed"
+    note "differential: $passed_as"
   else
     warn "the differential did not run and agree: every valid claim is recorded as infra_failed"
     for n in 1 2; do

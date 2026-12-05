@@ -177,6 +177,23 @@ test_cb_runs_cb_bin() {
   expect "fake cb was called" has fake/cb.log '^comment --gate x$'
 }
 
+# cb_on_path: ./cbpath/cb is the fake cb; the runner has no CB_BIN, only cb on PATH.
+cb_on_path() {
+  mkdir -p cbpath
+  ln -s "$FAKE_CB" cbpath/cb
+}
+
+test_cb_runs_the_cb_on_path_without_cb_bin() {
+  fake_dir
+  cb_on_path
+  set +e
+  (unset CB_BIN; PATH=$PWD/cbpath:$PATH; . "$CI/lib.sh" && cb comment --gate y) >log 2>&1
+  rc=$?
+  set -e
+  expect "status 0, not a recursion crash ($rc)" test "$rc" = 0
+  expect "the cb on PATH was called" has fake/cb.log '^comment --gate y$'
+}
+
 # push_main: ./job is a clone of origin; the build functions below commit there.
 pm_setup() {
   origin_repo
@@ -248,6 +265,49 @@ test_push_main_rebuilds_after_a_lost_race() {
   expect "two builds" test "$(wc -l <builds | tr -d ' ')" = 2
   expect "ours on top of the rival's" test "$(git --git-dir=origin.git log --format=%s -2 main | tr '\n' '|')" = "results: ours [skip actions]|results: rival [skip actions]|"
   expect "never a merge" test "$(git --git-dir=origin.git rev-list --merges main | wc -l | tr -d ' ')" = 0
+}
+
+# lying_git: ./lying/git is git, except that its first push lands, then a rival pushes on top,
+# then it reports failure: a push whose answer was lost.
+lying_git() {
+  local real
+  real=$(command -v git)
+  mkdir -p lying
+  cat >lying/git <<EOF
+#!/bin/sh
+if [ "\$1" = push ] && [ ! -e "$PWD/lied" ]; then
+  : >"$PWD/lied"
+  "$real" "\$@" || exit 9
+  (cd "$PWD/rival" && "$real" pull -q --ff-only && echo rival >>challenges/toy/results.jsonl &&
+    "$real" add challenges/toy/results.jsonl && "$real" -c user.name=r -c user.email=r@x commit -q -m rival &&
+    "$real" push -q origin HEAD:main) || exit 9
+  echo "fatal: the remote end hung up unexpectedly" >&2
+  exit 128
+fi
+exec "$real" "\$@"
+EOF
+  chmod 755 lying/git
+}
+b_count() {
+  echo x >>../builds
+  pm_build_adds ours
+}
+
+test_push_main_a_lost_answer_is_success() {
+  pm_setup
+  runner_clone rival
+  lying_git
+  local rc
+  set +e
+  (cd job && PATH=$PWD/../lying:$PATH && . "$CI/lib.sh" && push_main b_count && git log --format=%s -1 >../head) >log 2>&1
+  rc=$?
+  set -e
+  expect "push_main returned 0 (got $rc)" test "$rc" = 0
+  expect "the push really failed once" test -e lied
+  expect "one build, no rebuild" test "$(wc -l <builds | tr -d ' ')" = 1
+  expect "ours once, under the rival's" test "$(git --git-dir=origin.git log --format=%s -2 main | tr '\n' '|')" = "rival|results: ours [skip actions]|"
+  expect "HEAD is our commit" test "$(cat head)" = "results: ours [skip actions]"
+  expect "says so" has log 'the push reported as failed landed'
 }
 
 # ---------------------------------------------------------------- stub gh
@@ -697,6 +757,34 @@ test_plan_picks_the_first_pending_id() {
   expect "stuck is a warning" has log '^::warning::.*carol-z'
 }
 
+# The same patch path added twice: alice's landing, then (after a removal) a maintainer's
+# re-add with other trailers. The landing is the FIRST add (accept-plan.sh's `tail -n 1` of
+# git log's newest-first list), and its trailers are the ones read.
+test_plan_reads_the_first_add_of_a_path_added_twice() {
+  plan_repo
+  (
+    cd seed
+    git rm -q challenges/toy/submissions/alice-x.patch
+    git commit -q -m "remove alice-x"
+    echo a2 >challenges/toy/submissions/alice-x.patch
+    git add -A
+    git commit -q -m "restore alice-x" -m "Submitted-by: mallory
+Submitted-by-id: 99
+PR: 77"
+    git push -q origin HEAD:main
+  )
+  (cd job && git pull -q --ff-only)
+  echo '{"pending":["alice-x"],"stuck":[]}' >fake/pending-toy.json
+  expect "exit 0" run_plan
+  local first
+  first=$(git -C job log --format=%H -1 --grep='^submission: toy/alice-x (PR #5)$')
+  expect "two adds in the history" test "$(git -C job log --diff-filter=A --format=%H -- challenges/toy/submissions/alice-x.patch | wc -l | tr -d ' ')" = 2
+  expect "landing is the first add" has job/outputs.env "^landing=$first\$"
+  expect "by is alice" has job/outputs.env '^by=alice$'
+  expect "by_id is 7" has job/outputs.env '^by_id=7$'
+  expect "pr is 5" has job/outputs.env '^pr=5$'
+}
+
 test_plan_skips_an_id_without_trailers() {
   plan_repo
   echo '{"pending":["bob-y","alice-x"],"stuck":[]}' >fake/pending-toy.json
@@ -892,6 +980,21 @@ test_next_dispatches_only_with_pending_ids() {
   expect "exactly one dispatch" test "$(grep -c '^gh workflow run accept.yml --ref main -R o/r$' stub/gh.log)" = 1
 }
 
+# As on the runner: CB_BIN unset, cb found on PATH.
+test_next_runs_with_cb_on_path() {
+  plan_repo
+  stub_dir
+  cb_on_path
+  echo '{"pending":["alice-x"],"stuck":[]}' >fake/pending-toy.json
+  set +e
+  (cd job && unset CB_BIN && PATH=$PWD/../cbpath:$PATH REPO=o/r "$CI/accept-next.sh") >log 2>&1
+  rc=$?
+  set -e
+  expect "accept-next.sh succeeded ($rc)" test "$rc" = 0
+  expect "cb pending ran" has fake/cb.log '^pending '
+  expect "one dispatch" test "$(grep -c '^gh workflow run accept.yml' stub/gh.log)" = 1
+}
+
 # ---------------------------------------------------------------- differential.sh
 
 # judge_fakes: challenges/toy/judge/bin/{cases,wrapper-cases,uplc-judge} as shell scripts.
@@ -1012,35 +1115,51 @@ test_accept_differential_runs_the_chain() {
   expect "differential.json" test "$(jq -r '.seed | type' differential.json)" = number
 }
 
-for t in \
-  out_refuses_a_newline out_accepts_a_slug out_refuses_what_its_regex_refuses \
-  regexes_are_the_global_constraints cb_runs_cb_bin \
-  push_main_pushes push_main_nothing_to_push push_main_aborts_on_a_failing_command \
-  push_main_rebuilds_after_a_lost_race \
-  stub_gh_answers_and_logs \
-  resolve_finds_one_pr resolve_reads_every_page resolve_zero_is_a_notice resolve_two_dies \
-  resolve_ignores_another_head_sha resolve_refuses_a_bad_login resolve_refuses_a_bad_head_sha_env \
-  daily_cap_under_the_cap daily_cap_over_the_cap \
-  gate_outputs_ok_slug_base gate_refusal_has_no_slug gate_refuses_a_base_other_than_main \
-  gate_refuses_a_head_that_moved gate_refuses_a_forged_slug \
-  score_modes score_retries_infra_failed_once score_fails_only_without_score_json \
-  score_refuses_bad_arguments score_cache_is_under_runner_temp_on_a_runner \
-  land_lands_a_verified_patch land_records_a_rejected_attempt_without_landing \
-  land_posts_the_gate_failure_when_gate_json_is_missing land_posts_a_refusal_and_records_nothing \
-  land_posts_a_cap_refusal_without_a_head land_dies_on_another_head land_ignores_a_closed_pr \
-  land_says_the_score_job_failed land_refusal_at_landing_is_the_only_comment \
-  land_aborts_when_the_landing_gate_disagrees \
-  plan_picks_the_first_pending_id plan_skips_an_id_without_trailers plan_nothing_to_do \
-  plan_baseline plan_refuses_a_shallow_clone \
-  record_promotion record_baseline record_synthesises_a_missing_run \
-  record_turns_valid_into_infra_failed_when_the_differential_disagrees \
-  record_a_missing_differential_fails_valid_claims record_cuts_the_differential_detail \
-  record_rehearsal_exception record_removes_a_rejected_patch record_refuses_to_remove_another_path \
-  record_refuses_malformed_env \
-  next_dispatches_only_with_pending_ids \
-  differential_agrees differential_disagrees differential_error_beats_not_run_and_loses_to_disagreement \
-  differential_not_run differential_without_a_judge \
-  accept_differential_runs_the_chain; do
+# ---------------------------------------------------------------- rehearse.sh setup
+
+# rehearsal_checkout <mode>: ./co, a checkout holding rehearse.sh, the stub gh and a draft
+# aiken-lms, on main, on another branch, or detached with no branch at all (what
+# actions/checkout leaves for a pull request's refs/pull/N/merge). Prints the commit.
+rehearsal_checkout() {
+  git init -q co
+  mkdir -p co/scripts/dev/stub-gh co/challenges/aiken-lms
+  cp "$ROOT/scripts/dev/rehearse.sh" co/scripts/dev/
+  cp "$ROOT/scripts/dev/stub-gh/gh" co/scripts/dev/stub-gh/
+  printf '[challenge]\nstatus = "draft"\n' >co/challenges/aiken-lms/challenge.toml
+  (
+    cd co
+    git add -A
+    git commit -q -m base
+    case $1 in
+      branch) git checkout -q -b feature ;;
+      detached)
+        git checkout -q --detach
+        git branch -D -q main
+        ;;
+    esac
+    echo change >>challenges/aiken-lms/challenge.toml
+    git commit -q -am "the commit to rehearse"
+    echo "not committed" >>challenges/aiken-lms/challenge.toml
+    git rev-parse HEAD
+  )
+}
+rehearsal_setup_in() {
+  local rev rc
+  rev=$(rehearsal_checkout "$1")
+  set +e
+  bash co/scripts/dev/rehearse.sh --setup-only >log 2>&1
+  rc=$?
+  set -e
+  expect "$1: setup succeeded ($rc)" test "$rc" = 0
+  expect "$1: the first line names the commit" has <(head -n 1 log) "^rehearsal: commit $rev (the commit to rehearse)"
+  expect "$1: origin is that commit plus the open commit" has log '^rehearsal: origin is .* (rehearsal: open aiken-lms)$'
+}
+test_rehearsal_setup_from_a_detached_checkout() { rehearsal_setup_in detached; }
+test_rehearsal_setup_from_another_branch() { rehearsal_setup_in branch; }
+test_rehearsal_setup_from_main() { rehearsal_setup_in main; }
+
+# Every test_ function, in the order of the file: none can be left out of a list.
+for t in $(grep -o '^test_[a-z0-9_]*()' "${BASH_SOURCE[0]}" | sed 's/^test_//; s/()$//'); do
   run_test "$t"
 done
 

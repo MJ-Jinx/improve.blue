@@ -6,15 +6,19 @@
 #
 #   --good HEXFILE  a program that beats the baseline by 12% or more: adds R05 (a promotion)
 #   --keep          keep the scratch directory (printed at the end)
+#   --setup-only    build origin and open aiken-lms on it, print the origin line, stop (no cb,
+#                   no judge; scripts/test/ci-scripts.test.sh runs it from a detached checkout)
 #
-# Env: CB_BIN (default: what scripts/get-cb.sh fetches), CB_UPLC_CACHE (default
+# Env: CB_BIN (default: the cb on PATH, else what scripts/get-cb.sh fetches), CB_UPLC_CACHE (default
 # $HOME/.cache/cb-uplc-judge; setup.sh builds the judge there once per source hash).
 # CB_REHEARSAL=1 is set for every job: on macOS the Haskell differential cannot run, and
 # accept-record.sh accepts "ran": false only then.
 #
 # What is rehearsed, and what is not:
-# - origin is `git clone --bare` of this repository's committed HEAD; a maintainer clone opens
-#   aiken-lms (status = "open") on it. Uncommitted changes are not in it.
+# - origin is `git clone --bare` of this repository, its main set to the committed HEAD
+#   (whether HEAD is main, another branch or detached, as actions/checkout leaves a pull
+#   request's merge commit); a maintainer clone opens aiken-lms (status = "open") on it.
+#   Uncommitted changes are not in it. The first line names the commit.
 # - The scripts under test are this working tree's scripts/ci/, run in each job's clone the
 #   way the workflow steps run them (working directory, environment, outputs file).
 # - Each job is a fresh clone of origin at main (or at the commit the workflow checks out).
@@ -39,6 +43,7 @@ usage() {
 }
 good=''
 keep=false
+setup_only=false
 while [ $# -gt 0 ]; do
   case $1 in
     --good)
@@ -48,6 +53,10 @@ while [ $# -gt 0 ]; do
       ;;
     --keep)
       keep=true
+      shift
+      ;;
+    --setup-only)
+      setup_only=true
       shift
       ;;
     *) usage ;;
@@ -61,8 +70,12 @@ if [ -n "$good" ]; then
   good=$(CDPATH='' cd -- "$(dirname -- "$good")" && pwd)/$(basename -- "$good")
 fi
 
-if [ -z "${CB_BIN:-}" ]; then
-  CB_BIN=$("$ROOT/scripts/get-cb.sh")
+REV=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
+if $setup_only; then
+  CB_BIN=/nonexistent/cb-not-used-by-setup-only
+elif [ -z "${CB_BIN:-}" ]; then
+  # As in CI after `get-cb.sh --github-path`: the cb on PATH; else get-cb.sh fetches the pin.
+  CB_BIN=$(command -v cb || "$ROOT/scripts/get-cb.sh")
 fi
 export CB_BIN
 export CB_REHEARSAL=1
@@ -72,6 +85,8 @@ unset GITHUB_OUTPUT GITHUB_PATH GITHUB_STEP_SUMMARY
 cb() { "$CB_BIN" "$@"; }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/rehearse.XXXXXX")
+mkdir "$T/cb-path"
+ln -s "$CB_BIN" "$T/cb-path/cb"
 finished=false
 on_exit() {
   $finished || echo "rehearsal: stopped before the end (see the output above)"
@@ -101,7 +116,11 @@ as() { # as <login> git ...: a commit by a person, not by the scripts
   git -c user.name="$who" -c user.email="$who@example.invalid" "$@"
 }
 
-echo "rehearsal: cb is $CB_BIN ($(cb --version)); scratch $T; $(uname -s) $(uname -m)"
+if $setup_only; then
+  echo "rehearsal: commit $REV ($(git -C "$ROOT" log -1 --format=%s "$REV")); setup only; scratch $T"
+else
+  echo "rehearsal: commit $REV ($(git -C "$ROOT" log -1 --format=%s "$REV")); cb is $CB_BIN ($(cb --version)); scratch $T; $(uname -s) $(uname -m)"
+fi
 
 # ------------------------------------------------------------------ bookkeeping
 
@@ -146,15 +165,17 @@ runner() {
     git -C "$JOB" checkout -q "$2"
   fi
 }
-# run_job <log> <command...>: runs it in $JOB; JOB_RC is its status. The log keeps its output.
+# run_job <log> <command...>: runs it in $JOB as the runner would, CB_BIN unset and
+# cb found on PATH (get-cb.sh's way); JOB_RC is its status. The log keeps its output.
 run_job() {
-  local log=$1
+  local log=$1 t0=$SECONDS
   shift
   set +e
-  (cd "$JOB" && "$@") >"$log" 2>&1
+  (cd "$JOB" && unset CB_BIN && PATH=$T/cb-path:$PATH && "$@") >"$log" 2>&1
   JOB_RC=$?
   set -e
   sed 's/^/    /' "$log" | tail -n 25
+  echo "    [job $(basename "$JOB"): exit $JOB_RC, $((SECONDS - t0)) s wall]"
 }
 # done_job: the clone is not needed any more (kept with --keep).
 done_job() {
@@ -352,7 +373,12 @@ dispatches() { grep -c '^gh workflow run accept.yml ' "$STUB_DIR/gh.log" 2>/dev/
 
 # ------------------------------------------------------------------ setup
 
+# origin: main is $REV, and origin's HEAD names main, so every clone checks out main. A clone of
+# a detached checkout (a pull request's merge commit) has no branch at all, and a clone of
+# another branch would check that out.
 git clone -q --bare --no-local "$ROOT" "$T/origin.git"
+om update-ref refs/heads/main "$REV"
+om symbolic-ref HEAD refs/heads/main
 git clone -q "$T/origin.git" "$T/maintainer"
 (
   cd "$T/maintainer"
@@ -363,6 +389,14 @@ git clone -q "$T/origin.git" "$T/maintainer"
   git push -q origin HEAD:main
 )
 echo "rehearsal: origin is $(om rev-parse --short main) ($(om log -1 --format=%s main))"
+if $setup_only; then
+  [ "$(om rev-parse main^)" = "$REV" ] && [ "$(om symbolic-ref HEAD)" = refs/heads/main ] || {
+    echo "rehearse.sh: origin's main is not $REV plus the open commit, or origin's HEAD is not main" >&2
+    exit 1
+  }
+  finished=true
+  exit 0
+fi
 
 # ------------------------------------------------------------------ R01
 
@@ -419,12 +453,16 @@ R09_FIRST=$(dispatches)
 begin R04 "drain ryun1-src-note three times: (a) one run, (b) the differential disagrees, (c) both runs and the differential"
 drain only-run-1
 want "(a) plan chose ryun1-src-note" test "$PLAN_ID/$PLAN_STAGE" = ryun1-src-note/promotion
-want "(a) entry infra_failed, reason mentions score job 2 (got $(om_entry promotion ryun1-src-note | jq -c '{status, reason}'))" \
-  entry_is promotion ryun1-src-note '.status == "infra_failed" and (.reason | tostring | contains("score job 2"))'
+# cb record keeps no claim's reason (its entry's reason for infra_failed is fixed text, and
+# its runs carry none): the reason is in the record job's log, and the runs show which failed.
+want "(a) entry infra_failed, run 1 valid, run 2 infra_failed with no value (got $(om_entry promotion ryun1-src-note | jq -c '{status, runs: [.runs[] | {status, value}]}'))" \
+  entry_is promotion ryun1-src-note '.status == "infra_failed" and ([.runs[] | [.status, .value]] == [["valid", .runs[0].value], ["infra_failed", null]])'
+want "(a) the record log says score job 2 failed" grep -q '^::warning::score job 2 failed or timed out' "$DRAIN/record.log"
 drain disagree
 want "(b) plan chose ryun1-src-note" test "$PLAN_ID/$PLAN_STAGE" = ryun1-src-note/promotion
-want "(b) entry infra_failed, reason starts 'differential: cpu 1 vs 2' (got $(om_entry promotion ryun1-src-note | jq -c '{status, reason}'))" \
-  entry_is promotion ryun1-src-note '.status == "infra_failed" and (.reason | tostring | startswith("differential: cpu 1 vs 2"))'
+want "(b) entry infra_failed, both runs infra_failed (got $(om_entry promotion ryun1-src-note | jq -c '{status, runs: [.runs[] | .status]}'))" \
+  entry_is promotion ryun1-src-note '.status == "infra_failed" and ([.runs[] | .status] == ["infra_failed", "infra_failed"])'
+want "(b) the record log says the differential did not run and agree" grep -q '^::warning::the differential did not run and agree' "$DRAIN/record.log"
 drain full
 want "(c) plan chose ryun1-src-note" test "$PLAN_ID/$PLAN_STAGE" = ryun1-src-note/promotion
 want "(c) entry valid_not_promoted (got $(om_entry promotion ryun1-src-note | jq -c '{status, reason}'))" \
@@ -461,8 +499,11 @@ else
     test "$(cat "$DRAIN"/runs/score-*/score.json | jq -s 'length == 2 and all(.paired.ratio >= 1.12)')" = true
   runner feed-r05
   run_job "$T/feed-r05.log" "$CB_BIN" feed --out "$T/site-r05" --base-url http://localhost/ --at 2026-12-05T00:00:00Z
-  want "the feed's record is ryun1-prefix-once" \
-    test "$(jq -r '.record.submission // ""' "$T/site-r05/feeds/$SLUG.json")" = ryun1-prefix-once
+  # cb 0.2.0's feed record is {at, by, unit, value}; the board names the submission.
+  want "the feed's board leads with ryun1-prefix-once (got $(jq -c '.board[0] | {submission, rank}' "$T/site-r05/feeds/$SLUG.json" 2>/dev/null))" \
+    test "$(jq -r '.board[0] | "\(.submission) \(.rank)"' "$T/site-r05/feeds/$SLUG.json")" = "ryun1-prefix-once 1"
+  want "the feed's record is the promoted value, by ryun1 (got $(jq -c '.record' "$T/site-r05/feeds/$SLUG.json" 2>/dev/null))" \
+    test "$(jq -r --argjson v "$(om_entry promotion ryun1-prefix-once | jq '.value')" '.record.value == $v and .record.by == "ryun1"' "$T/site-r05/feeds/$SLUG.json")" = true
   done_job
   finish "valid_claim_better, then promoted at ratio $ratios against the baseline; the feed names it"
 fi
@@ -539,6 +580,7 @@ run_job "$T/feed.log" "$CB_BIN" feed --out "$T/site" --base-url http://localhost
 want "cb feed exit 0 (got $JOB_RC; see the output above)" test "$JOB_RC" = 0
 want "site/index.html" test -f "$T/site/index.html"
 want "site/feeds/$SLUG.json" test -f "$T/site/feeds/$SLUG.json"
+want "the site names context.toml's metrics" grep -q 'Execution fee inside the example validator (mean)' "$T/site/challenges.json"
 done_job
 finish "index.html and feeds/$SLUG.json written"
 
