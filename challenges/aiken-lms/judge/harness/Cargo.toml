@@ -12,6 +12,10 @@ path = "src/bin/verify.rs"
 name = "bench"
 path = "src/bin/bench.rs"
 
+[[bin]]
+name = "cases"
+path = "src/bin/cases.rs"
+
 [dependencies]
 uplc-kit = { path = "../kit" }
 # Task 7's Expect and Case: the PlutusData and big-integer types uplc 1.1.24 uses.

@@ -12,7 +12,7 @@ set -uo pipefail
 
 exec 3>&1 1>&2 # fd 3 is the only way to stdout
 start=$(date +%s)
-BINS="uplc-judge verify bench"
+BINS="uplc-judge verify bench cases"
 tmp=""
 
 json_str() { # a shell string as a JSON string literal

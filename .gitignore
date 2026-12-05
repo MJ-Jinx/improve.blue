@@ -8,3 +8,5 @@ challenges/*/candidate/
 challenges/*/judge/bin/
 challenges/*/judge/target/
 .DS_Store
+challenges/*/baseline/src/build/
+challenges/*/baseline/src/aiken.lock

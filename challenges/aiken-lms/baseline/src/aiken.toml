@@ -1,0 +1,6 @@
+name = "cardano-pq/aiken-lms"
+version = "0.0.0"
+compiler = "v1.1.21"
+plutus = "v3"
+license = "Apache-2.0"
+description = "The aiken-lms baseline: a plain RFC 8554 HSS/LMS verifier"

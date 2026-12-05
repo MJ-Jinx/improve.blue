@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Builds an Aiken project's `lms.hss_verify` into a program.flat.hex file.
+# Local only: CI never builds Aiken sources, it scores the committed hex.
+#
+# usage: scripts/dev/build-program.sh <aiken-project-dir> <out.flat.hex>
+#   e.g. scripts/dev/build-program.sh challenges/aiken-lms/baseline/src out.hex
+#
+# Needs `aiken` (the project's aiken.toml names the compiler version, v1.1.21
+# for the baseline), `jq`, and the aiken-lms judge built by its setup.sh:
+#   (cd challenges/aiken-lms && ./setup.sh)
+# Steps: `aiken export --module lms --name hss_verify --trace-level silent`,
+# take `.compiledCode` (hex of the flat program in one CBOR bytestring),
+# `uplc-judge import` it (unwraps and checks the program), then lowercase hex
+# in lines of 80 columns with a final newline.
+set -euo pipefail
+
+die() {
+    echo "build-program.sh: $*" >&2
+    exit 1
+}
+
+[ "$#" -eq 2 ] || die "usage: build-program.sh <aiken-project-dir> <out.flat.hex>"
+project=$1
+out=$2
+
+here=$(cd "$(dirname "$0")" && pwd) || die "cannot find the script's directory"
+judge=$here/../../challenges/aiken-lms/judge/bin/uplc-judge
+[ -x "$judge" ] || die "no $judge: run (cd challenges/aiken-lms && ./setup.sh) first"
+command -v aiken >/dev/null 2>&1 || die "aiken is not on PATH"
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+[ -f "$project/aiken.toml" ] || die "$project has no aiken.toml"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-program.XXXXXX") || die "cannot create a temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+
+(cd "$project" && aiken export --module lms --name hss_verify --trace-level silent) \
+    >"$tmp/export.json" || die "aiken export failed (see stderr)"
+jq -r .compiledCode "$tmp/export.json" >"$tmp/code.hex" || die "the export has no compiledCode"
+"$judge" import "$tmp/code.hex" --out "$tmp/program.hex" >"$tmp/import.json" ||
+    die "uplc-judge import refused the program: $(cat "$tmp/import.json")"
+tr -d ' \n\r\t' <"$tmp/program.hex" | tr 'A-F' 'a-f' | fold -w 80 >"$tmp/folded.hex"
+printf '\n' >>"$tmp/folded.hex"
+mv -f "$tmp/folded.hex" "$out"
+echo "build-program.sh: wrote $out ($(tr -d '\n' <"$out" | wc -c | tr -d ' ') hex digits)" >&2

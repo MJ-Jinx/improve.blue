@@ -245,3 +245,20 @@ runner; the `ubuntu-24.04` runner's time has not been measured.
 
 Only the three binaries (about 1.4 MB) are kept per key; the build's
 `target/` directory is deleted after the copy.
+
+## aiken-lms: the baseline's measured costs
+
+The baseline (`baseline/program.flat.hex`, 1,852 bytes of flat) evaluated by
+the judge (`uplc` 1.1.24, the 350 pinned mainnet parameters), as
+`judge/harness/tests/lms_iface.rs` asserts:
+
+| Case | Result | cpu | mem |
+|---|---|---|---|
+| `rfc[0]` (RFC 8554 Appendix F TC1, L=2) | 170 | 35,688,156,628 | 43,590,653 |
+| `rfc[1]` (TC2, L=2) | 100 | 21,818,066,178 | 28,901,710 |
+| workload, seed 1000 (64 cases): mean | | 3,383,128,596.2 | 6,436,212.7 |
+| workload, seed 1000: max | | 3,878,718,848 | 6,993,123 |
+
+The two RFC vectors cost more than one transaction allows (10,000,000,000
+cpu) but stay under the evaluation cap; they are verify cases only, never
+workload.
