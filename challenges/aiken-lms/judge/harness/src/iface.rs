@@ -1,22 +1,23 @@
 //! The aiken-lms interface.
 //!
 //! **The contract.** A program takes three Data byte strings, a public key,
-//! a message and a signature, for RFC 8554 HSS with exactly these
-//! parameters and nothing else: L = 1, `LMS_SHA256_M32_H10` (typecode 6),
-//! `LMOTS_SHA256_N32_W4` (typecode 3); a 60-byte public key and a
-//! 2,512-byte signature. If the signature is a valid signature of the
-//! message under the key, the program returns its leaf index q (0..1023) as
-//! an integer. For anything else (another parameter set, even one RFC 8554
-//! defines; another L; a wrong length; any changed byte) it returns -1. An
-//! evaluation error is accepted instead of -1 only where a case's class says
-//! so (`shape`: a key or signature of the wrong length).
-//!
-//! The RFC 8554 Appendix F vectors are L = 2 and use H5 and W8, so they are
-//! outside the contract and are not verify cases. They check the judge's
-//! own LMS code (hbs-lms and the Python reference); a harness test also
-//! pins that the committed reference program, a general HSS verifier,
-//! returns 170 and 100 on them. That is a fact about the reference, not a
-//! requirement on submissions.
+//! a message and a signature.
+//! - A valid RFC 8554 HSS signature of the message under the key with
+//!   L = 1, `LMS_SHA256_M32_H10` (typecode 6) and `LMOTS_SHA256_N32_W4`
+//!   (typecode 3) (a 60-byte key, a 2,512-byte signature): the program
+//!   returns its leaf index q (0..1023) as an integer.
+//! - An input that is not a valid RFC 8554 signature of the message under
+//!   the key (a changed byte, a wrong length, a typecode or level count
+//!   that does not match the bytes that follow, in the key, the signature
+//!   or both): the program returns -1. An evaluation error is accepted
+//!   instead of -1 only in the `shape` class (a key or signature of the
+//!   wrong length).
+//! - A signature that is genuinely valid under another RFC 8554 parameter
+//!   set (another L, H or W) is outside the contract: no case tests one,
+//!   and either answer is accepted. The committed reference program, a
+//!   general HSS verifier, accepts them: a harness test pins that it
+//!   returns 170 and 100 on the RFC 8554 Appendix F vectors (L = 2, H5/W8),
+//!   which are self-tests of the judge's LMS code, not verify cases.
 //!
 //! Every case is a function of the seed: one ChaCha20 stream drawn in a
 //! fixed order (see [`verify_lms`]; drawing in another order changes the
@@ -44,7 +45,7 @@ use uplc_kit::watchdog::TimeLimits;
 /// whose honest cases take longer than a transaction-sized case raises
 /// `per_case` (and `case`) here.
 ///
-/// For aiken-lms: verify (197 cases) has 60 + 197 × 0.8 = 217.6 s, and each
+/// For aiken-lms: verify (203 cases) has 60 + 203 × 0.8 = 222.4 s, and each
 /// bench phase (64 cases) 60 + 64 × 0.8 = 111.2 s.
 ///
 /// The judge's own time-limit message wins over `cb`'s one-hour timeout on a
@@ -55,19 +56,22 @@ use uplc_kit::watchdog::TimeLimits;
 pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 
 /// The contract in one line (see the module doc), for messages.
-pub const CONTRACT: &str = "HSS L=1, LMS_SHA256_M32_H10, LMOTS_SHA256_N32_W4 only; \
-the RFC 8554 Appendix F vectors are self-tests of the judge, not verify cases";
+pub const CONTRACT: &str = "a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4 \
+signature returns q; anything that is not a valid RFC 8554 signature of the message under \
+the key returns -1 (an evaluation error only in shape); a signature valid under another \
+RFC 8554 parameter set is outside the contract, untested (the RFC 8554 Appendix F vectors \
+are self-tests of the judge, not verify cases)";
 
 /// Mixed into the seed of the verify cases ("VERIFY").
 const VERIFY_SALT: u64 = 0x5645_5249_4659;
 
-/// The verify classes, in order, with their counts (197 cases): the valid
+/// The verify classes, in order, with their counts (203 cases): the valid
 /// classes, then the fixed rejection classes, then the seed-drawn ones.
 pub const CLASSES: [(&str, usize); 7] = [
     ("salted", 16),
-    ("index", 5),
+    ("index", 7),
     ("header", 21),
-    ("range", 12),
+    ("range", 16),
     ("shape", 8),
     ("mutation", 87),
     ("trap", 48),
@@ -239,8 +243,11 @@ fn changed(
     (p, m, s)
 }
 
-/// The twelve `range` cases on `s0` (no draws), each → -1: one u32 field
-/// set to a value outside the contract, on an otherwise valid signature.
+/// The sixteen `range` cases on `s0` (no draws), each → -1: one u32 field
+/// set to a value outside the contract, on an otherwise valid signature;
+/// then (appended last, Ruling B25) the key and the signature relabelled
+/// consistently, so a verifier that only checks that the signature's
+/// typecodes equal the key's, or that Nspk + 1 = L, accepts them.
 fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
     let (m0, sig0) = (&s0.msg, &s0.sig);
     let sig_with = |at: usize, v: u32| {
@@ -252,6 +259,16 @@ fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
         let mut p = pk.to_vec();
         put_u32(&mut p, at, v);
         LmsCase::invalid("range", "", &p, m0, sig0)
+    };
+    let both = |pk_set: &[(usize, u32)], sig_set: &[(usize, u32)]| {
+        let (mut p, mut s) = (pk.to_vec(), sig0.clone());
+        for &(at, v) in pk_set {
+            put_u32(&mut p, at, v);
+        }
+        for &(at, v) in sig_set {
+            put_u32(&mut s, at, v);
+        }
+        LmsCase::invalid("range", "", &p, m0, &s)
     };
     [
         // q = 2^h, the first leaf the tree does not have; and the largest u32.
@@ -269,6 +286,20 @@ fn range_cases(pk: &[u8], s0: &Signed) -> Vec<LmsCase> {
         // HSS levels: the key says L = 2, or the signature says Nspk = 1.
         ("pk_L_2", pk_with(pk_off::L, 2)),
         ("sig_Nspk_1", sig_with(sig_off::NSPK, 1)),
+        // Both sides relabelled alike: W8, H5, H15; L = 2 with Nspk = 1.
+        (
+            "both_ots_w8",
+            both(&[(pk_off::OTS, 4)], &[(sig_off::OTS, 4)]),
+        ),
+        (
+            "both_lms_h5",
+            both(&[(pk_off::LMS, 5)], &[(sig_off::LMS, 5)]),
+        ),
+        (
+            "both_lms_h15",
+            both(&[(pk_off::LMS, 7)], &[(sig_off::LMS, 7)]),
+        ),
+        ("L2_Nspk1", both(&[(pk_off::L, 2)], &[(sig_off::NSPK, 1)])),
     ]
     .into_iter()
     .map(|(what, c)| LmsCase {
@@ -312,7 +343,10 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 ///    {0, 1, 1022, 1023}. `salted`: case i signs `message(&mut rng, i)` at
 ///    the i-th remaining leaf → q (16 cases).
 /// 2. `index`: leaves 0, 1, 1022, 1023 and the next remaining leaf, each
-///    signing `message(&mut rng, 16 + k)` under the same key → q (5 cases).
+///    signing `message(&mut rng, 16 + k)` under the same key → q; then,
+///    with no draws (signing draws nothing: hbs-lms derives C from the
+///    private key), the empty message at the 18th remaining leaf and the
+///    4,096-byte message `i mod 251` at the 19th (7 cases).
 /// 3. `header` (on `salted[0]`): for each u32 header field (signature Nspk,
 ///    q, LM-OTS type, LMS type; key L, LMS type, LM-OTS type), each of its
 ///    three high bytes, most significant first, set to `nonzero` (for q's
@@ -322,7 +356,8 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 /// 4. `range` (no draws): q = 1024 and q = 2^32 − 1; typecodes RFC 8554
 ///    defines but this contract excludes (signature W8 and H15, key W8 and
 ///    H5) and unassigned ones (0xFF) on each side; key L = 2; signature
-///    Nspk = 1 → -1 (12 cases).
+///    Nspk = 1; then both sides relabelled alike (OTS W8, LMS H5, LMS H15,
+///    L = 2 with Nspk = 1) → -1 (16 cases).
 /// 5. `shape`: the signature truncated by one byte, extended by a zero
 ///    byte, empty; the key truncated by one byte, extended by a zero byte,
 ///    extended by `nonzero`, empty, its first 4 bytes only → -1 or an
@@ -340,6 +375,10 @@ fn shape_cases(pk: &[u8], s0: &Signed, extra: u8) -> Vec<LmsCase> {
 /// case (for example a mutation of a header high byte that equals a
 /// `header` case) redraws its random choice from the same stream until it
 /// differs. Where no collision happens no extra draw is made.
+///
+/// The cases Ruling B25 added sit at the ends of their classes (`index.5`,
+/// `index.6`, `range.12..15`) and draw nothing, so every earlier case keeps
+/// its label and bytes (a test pins both digests).
 pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
     verify_lms_traced(seed).0
 }
@@ -347,7 +386,7 @@ pub fn verify_lms(seed: u64) -> Vec<LmsCase> {
 /// [`verify_lms`], and the mutations and traps that had to redraw (by
 /// class and region), for the tests.
 pub fn verify_lms_traced(seed: u64) -> (Vec<LmsCase>, Vec<String>) {
-    let mut out = Vec::with_capacity(197);
+    let mut out = Vec::with_capacity(203);
     let mut redrawn = Vec::new();
     let mut rng = ChaCha20Rng::seed_from_u64(seed ^ VERIFY_SALT);
 
@@ -372,6 +411,12 @@ pub fn verify_lms_traced(seed: u64) -> (Vec<LmsCase>, Vec<String>) {
     let next = leaves[16];
     for (k, q) in EDGE_LEAVES.into_iter().chain([next]).enumerate() {
         let msg = lms::message(&mut rng, 16 + k);
+        let sig = key.sign_at(q, &msg);
+        out.push(LmsCase::valid("index", &pk, &Signed { q, msg, sig }));
+    }
+    let long: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+    for (k, msg) in [Vec::new(), long].into_iter().enumerate() {
+        let q = leaves[17 + k];
         let sig = key.sign_at(q, &msg);
         out.push(LmsCase::valid("index", &pk, &Signed { q, msg, sig }));
     }
@@ -469,8 +514,8 @@ pub fn workload_lms(seed: u64) -> Vec<LmsCase> {
         .collect()
 }
 
-/// Class order and counts: salted 16, index 5, header 21, range 12, shape 8,
-/// mutation 87, trap 48 (197). RNG: ChaCha20Rng::seed_from_u64(seed ^
+/// Class order and counts: salted 16, index 7, header 21, range 16, shape 8,
+/// mutation 87, trap 48 (203). RNG: ChaCha20Rng::seed_from_u64(seed ^
 /// 0x5645_5249_4659), drawn as [`verify_lms`] says.
 pub fn verify_cases(seed: u64) -> Vec<Case> {
     verify_lms(seed).iter().map(LmsCase::to_case).collect()

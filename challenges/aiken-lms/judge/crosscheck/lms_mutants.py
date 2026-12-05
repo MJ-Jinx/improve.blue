@@ -29,6 +29,7 @@ MUTANTS = [
     "path_order_q0", "constant_q", "q_low2",
     "low_Nspk", "low_q", "low_sig_ots", "low_sig_lms", "low_L", "low_pk_lms", "low_pk_ots",
     "ignore_pk_ots", "ignore_pk_lms", "ignore_L", "ignore_Nspk", "ignore_sig_lms", "ignore_sig_ots",
+    "ots_types_match", "lms_types_match", "nspk_plus_one_is_L",
     "trailing_sig", "truncated_path", "trailing_pk", "ignore_pk_len",
     "skip_last_chain", "skip_checksum", "skip_chain_33",
     "ignore_msg", "ignore_C", "ignore_I",
@@ -56,6 +57,21 @@ def verify(pk, msg, sig, f, memo):
         return memo.get((pk, msg, sig), -1)
     if "ignore_pk_len" not in f:
         if len(pk) < PK_LEN or (len(pk) != PK_LEN and "trailing_pk" not in f):
+            return -1
+    # RFC 8554 Algorithms 4b, 6 and 6a with the parameter lookup hard-coded
+    # away: the signature's typecodes need only equal the key's, and Nspk + 1
+    # need only equal L (the arithmetic is always H10/W4, L=1).
+    if "ots_types_match" in f:
+        f = f | {"ignore_pk_ots", "ignore_sig_ots"}
+        if len(pk) >= 12 and len(sig) >= 12 and pk[8:12] != sig[8:12]:
+            return -1
+    if "lms_types_match" in f:
+        f = f | {"ignore_pk_lms", "ignore_sig_lms"}
+        if len(pk) >= 8 and len(sig) >= O_LMS + 4 and pk[4:8] != sig[O_LMS:O_LMS + 4]:
+            return -1
+    if "nspk_plus_one_is_L" in f:
+        f = f | {"ignore_L", "ignore_Nspk"}
+        if len(pk) >= 4 and len(sig) >= 4 and u32(sig[0:4]) + 1 != u32(pk[0:4]):
             return -1
     if not (header(pk, 0, 1, "L", f) and header(pk, 4, 6, "pk_lms", f)
             and header(pk, 8, 3, "pk_ots", f)):

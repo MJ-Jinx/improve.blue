@@ -15,8 +15,10 @@
 //! - `--classes` keeps only the named classes (ids keep their index within
 //!   the class); an unknown name is an error, whose message lists the
 //!   set's classes (for `verify`: salted, index, header, range, shape,
-//!   mutation, trap) and states the contract (`iface::CONTRACT`: HSS L=1,
-//!   H10, W4 only; the RFC 8554 vectors are self-tests, not verify cases).
+//!   mutation, trap) and states the contract (`iface::CONTRACT`: a valid
+//!   L=1/H10/W4 signature returns q, anything that is not a valid RFC 8554
+//!   signature returns -1, a signature valid under another parameter set is
+//!   outside it; the RFC 8554 vectors are self-tests, not verify cases).
 //!
 //! Exit 0 with one JSON line on stdout; a usage error is exit 2 with a
 //! message on stderr.
