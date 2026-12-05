@@ -93,6 +93,25 @@ fn spike_cases_reproduce_gen_rs() {
         [855, 105, 72, 493, 335]
     );
     assert_eq!((cs[0].msg.len(), cs[0].sig.len()), (32, SIG_LEN));
+    // Case 1 has an odd index: its length is drawn (next_u64() % 1025).
+    assert_eq!(cs[1].msg.len(), 995);
+    // All 64 cases: sha256 over, for each case in order,
+    //   u32 BE q || u32 BE len(msg) || msg || u32 BE len(sig) || sig.
+    // The expected value was computed from the spike's own generator's output
+    // (`aiken-lms-spike/eval/target/release/gen 1000 64`, byte-identical to
+    // the spike's `data/seed1000.jsonl`), not from this generator.
+    let mut all = Sha256::new();
+    for c in &cs {
+        all.update(c.q.to_be_bytes());
+        all.update((c.msg.len() as u32).to_be_bytes());
+        all.update(&c.msg);
+        all.update((c.sig.len() as u32).to_be_bytes());
+        all.update(&c.sig);
+    }
+    assert_eq!(
+        hex::encode(all.finalize()),
+        "b5e90ac124d143ea26645e52a2687ff9ea1eb52b0d5280339c1aa2a10a508690"
+    );
     assert_eq!(
         sha256_hex(&cs[0].sig),
         "4eda21b0a106959e33e8853d3c2d8a39947e546fb4a38f35ea1cc559fb9bb326"

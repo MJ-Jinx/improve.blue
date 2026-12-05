@@ -5,8 +5,12 @@ It shares no code or tables with the Rust judge and uses only the standard libra
 Run it as `python3 -I lms_ref.py`:
   (no arguments)      verify the RFC 8554 Appendix F vectors (../../vectors/), and each with a changed message
   --check FILE        FILE (or - for stdin) is {"cases": [{"pk", "msg", "sig", "expect"}, ...]} in hex;
-                      prints {"ok": bool, "n": N, "mismatches": [...]} and exits 0 when every case's
-                      hss_verify result (the global leaf index, or -1) equals its "expect", 1 otherwise."""
+                      prints {"ok": bool, "n": N, "mismatches": [...], "malformed": K, "malformed_ids": [...]}
+                      and exits 0 when every case's hss_verify result (the global leaf index, or -1) equals
+                      its "expect", 1 otherwise. A case whose input does not have the expected shape (not an
+                      object, a missing "pk"/"msg"/"sig" key, a value that is not a hex string) counts as -1
+                      and is also counted in "malformed" (its "id", if any, in "malformed_ids"); a byte
+                      string of any length is a well-formed input, and hss_verify answers it (-1 if invalid)."""
 import hashlib, struct, hmac, re
 
 def u32(x): return struct.pack(">I", x)
@@ -158,12 +162,22 @@ def unhex(s):
         raise ValueError("not hex")
     return bytes.fromhex(s)
 
-def check_case(c):
-    """hss_verify on one case's hex pk, msg and sig; -1 for anything malformed."""
+def parse_case(c):
+    """(pk, msg, sig) as bytes, or None when the case does not have the expected shape."""
+    if not isinstance(c, dict):
+        return None
     try:
-        return hss_verify(unhex(c["pk"]), unhex(c["msg"]), unhex(c["sig"]))
-    except Exception:
+        return tuple(unhex(c[k]) for k in ("pk", "msg", "sig"))
+    except (KeyError, ValueError):
+        return None
+
+def check_case(c):
+    """hss_verify on one case's hex pk, msg and sig; -1 for a malformed case.
+    hss_verify itself returns -1, never raises, for any byte strings."""
+    parsed = parse_case(c)
+    if parsed is None:
         return -1
+    return hss_verify(*parsed)
 
 def agrees(want, got):
     """`want` is the expected index (an integer, -1 for "invalid"), or the
@@ -178,21 +192,32 @@ def check(doc):
     if not isinstance(cases, list) or not cases:
         return {"ok": False, "n": 0, "mismatches": [], "error": "no cases: expected {\"cases\": [...]} with at least one case"}
     mismatches = []
+    malformed_ids = []
+    malformed = 0
     for i, c in enumerate(cases):
         want = c.get("expect") if isinstance(c, dict) else None
-        got = check_case(c) if isinstance(c, dict) else -1
+        if parse_case(c) is None:
+            malformed += 1
+            if isinstance(c, dict) and isinstance(c.get("id"), str):
+                malformed_ids.append(c["id"])
+        got = check_case(c)
         if not agrees(want, got):
             m = {"i": i, "expect": want, "got": got}
             if isinstance(c, dict) and isinstance(c.get("id"), str):
                 m["id"] = c["id"]
             mismatches.append(m)
-    return {"ok": not mismatches, "n": len(cases), "mismatches": mismatches}
+    return {"ok": not mismatches, "n": len(cases), "mismatches": mismatches,
+            "malformed": malformed, "malformed_ids": malformed_ids}
 
 def main(argv):
     import json, os, sys
     if len(argv) == 3 and argv[1] == "--check":
         try:
-            text = sys.stdin.read() if argv[2] == "-" else open(argv[2]).read()
+            if argv[2] == "-":
+                text = sys.stdin.read()
+            else:
+                with open(argv[2], encoding="ascii") as f:
+                    text = f.read()
             doc = json.loads(text)
         except Exception as e:
             report = {"ok": False, "n": 0, "mismatches": [], "error": "cannot read %s: %s" % (argv[2], type(e).__name__)}
@@ -204,7 +229,8 @@ def main(argv):
         sys.stderr.write("usage: python3 -I lms_ref.py [--check FILE|-]\n")
         return 2
     here = os.path.dirname(os.path.abspath(__file__))
-    v = json.load(open(os.path.join(here, "..", "..", "vectors", "rfc8554-appendix-f.json")))
+    with open(os.path.join(here, "..", "..", "vectors", "rfc8554-appendix-f.json"), encoding="ascii") as f:
+        v = json.load(f)
     for tc in ("tc1", "tc2"):
         pk, m, s = (bytes.fromhex(v[f"{tc}_{k}"]) for k in ("pk", "msg", "sig"))
         print(tc, hss_verify(pk, m, s), "mutated:", hss_verify(pk, m + b"x", s))
