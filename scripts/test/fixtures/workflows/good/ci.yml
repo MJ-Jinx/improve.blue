@@ -1,3 +1,9 @@
+# Lint, the challenges' own tests with cb preflight, and the end-to-end rehearsal.
+# A fork PR's CI runs the PR's own copy of these files with a read-only token and no secrets:
+# that is the standard pull_request model, and it is why CI may run PR code. A submission PR
+# never triggers CI (paths-ignore). On the runner, the rehearsal runs the real Haskell
+# differential in R04(c), because fetch-uplc.sh is allowed there. It skips R05: there is no
+# --good program in CI.
 name: CI
 on:
   pull_request:
