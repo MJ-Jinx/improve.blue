@@ -6,19 +6,22 @@
 //!
 //! - Without `--raw`: the kit's cases file,
 //!   `{"cases":[{"id":"<class>.<i>","args":[{"bytes":pk},{"bytes":msg},{"bytes":sig}]}]}`.
-//!   An id is `<class>.<i>`, i counting within the class (`rfc.0`,
+//!   An id is `<class>.<i>`, i counting within the class (`salted.0`,
 //!   `mutation.17`): the kit's `uplc-judge` accepts only ids of 1 to 64
 //!   characters from `A-Z a-z 0-9 . _ -`. (`verify` and `bench` messages
 //!   name the same case `<class>[<i>]`.)
 //! - With `--raw`: `{"cases":[{"id","pk","msg","sig","expect"}]}`, where
 //!   `expect` is a number, or `"-1|error"` for "-1 or an error".
 //! - `--classes` keeps only the named classes (ids keep their index within
-//!   the class); an unknown name is an error.
+//!   the class); an unknown name is an error, whose message lists the
+//!   set's classes (for `verify`: salted, index, header, range, shape,
+//!   mutation, trap) and states the contract (`iface::CONTRACT`: HSS L=1,
+//!   H10, W4 only; the RFC 8554 vectors are self-tests, not verify cases).
 //!
 //! Exit 0 with one JSON line on stdout; a usage error is exit 2 with a
 //! message on stderr.
 
-use harness::iface::{self, LmsCase, CLASSES, WORKLOAD_CLASS};
+use harness::iface::{self, LmsCase, CLASSES, CONTRACT, WORKLOAD_CLASS};
 use harness::Expect;
 use serde_json::{json, Value};
 use std::process::exit;
@@ -87,24 +90,36 @@ fn main() {
         }
     }
     let seed = seed.unwrap_or_else(|| die("--seed is required"));
-    let (all, known): (Vec<LmsCase>, Vec<&str>) = match set.as_deref() {
-        Some("verify") => (
-            iface::verify_lms(seed),
-            CLASSES.iter().map(|(c, _)| *c).collect(),
-        ),
-        Some("workload") => (iface::workload_lms(seed), vec![WORKLOAD_CLASS]),
+    let verify = match set.as_deref() {
+        Some("verify") => true,
+        Some("workload") => false,
         _ => die("--set must be verify or workload"),
+    };
+    let known: Vec<&str> = if verify {
+        CLASSES.iter().map(|(c, _)| *c).collect()
+    } else {
+        vec![WORKLOAD_CLASS]
     };
     if let Some(cs) = &classes {
         for c in cs {
             if !known.contains(&c.as_str()) {
+                let contract = if verify {
+                    format!(" (the contract: {CONTRACT})")
+                } else {
+                    String::new()
+                };
                 die(&format!(
-                    "unknown class {c:?}; this set has {}",
+                    "unknown class {c:?}; this set has {}{contract}",
                     known.join(",")
                 ));
             }
         }
     }
+    let all = if verify {
+        iface::verify_lms(seed)
+    } else {
+        iface::workload_lms(seed)
+    };
     let ids = ids(&all);
     let out: Vec<Value> = all
         .iter()

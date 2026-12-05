@@ -1,10 +1,13 @@
 //! The aiken-lms adapter (`harness::iface`): the baseline is the spike's
-//! program, the six verify classes are built as the plan says, the baseline
-//! passes them and costs what the spike measured, every expectation agrees
-//! with the independent Python reference, and every rejection case is
-//! really a rejection.
+//! program; the seven verify classes are built as the contract says; the
+//! baseline passes them and costs what the spike measured; every
+//! expectation agrees with the independent Python reference; every
+//! rejection case is really a rejection; and every wrong verifier in the
+//! mutant suite (`crosscheck/lms_mutants.py`) fails at least one case on
+//! every seed tried.
 
 use harness::iface::{self, LmsCase, CLASSES};
+use harness::lms::{pk_off, rfc_vectors, sig_off};
 use harness::{bench, check_expect, verify, Expect};
 use hbs_lms::Sha256_256;
 use num_bigint::BigInt;
@@ -15,12 +18,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use uplc_kit::costs::mainnet;
+use uplc_kit::data;
 use uplc_kit::eval::{evaluate_cases, Outcome};
 use uplc_kit::program::read_program;
 
 const BASE: &[u8] = include_bytes!("../../../baseline/program.flat.hex");
 const REFERENCE: &[u8] = include_bytes!("../../../reference/program.flat.hex");
 const CASES: &str = env!("CARGO_BIN_EXE_cases");
+
+/// Where each class starts in a verify set (197 cases).
+const SALTED: usize = 0;
+const INDEX: usize = 16;
+const HEADER: usize = 21;
+const RANGE: usize = 42;
+const SHAPE: usize = 54;
+const MUTATION: usize = 62;
+const TRAP: usize = 149;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -52,6 +65,13 @@ fn q_of(c: &LmsCase) -> i64 {
     }
 }
 
+fn names(cs: &[LmsCase], class: &str) -> Vec<String> {
+    cs.iter()
+        .filter(|c| c.class == class)
+        .map(|c| c.what.clone())
+        .collect()
+}
+
 #[test]
 fn baseline_is_the_spike_program() {
     let flat = unhex(BASE);
@@ -72,21 +92,25 @@ fn baseline_is_the_spike_program() {
 }
 
 #[test]
-fn verify_cases_have_six_classes_in_order() {
+fn verify_cases_have_seven_classes_in_order() {
     let one = iface::verify_cases(1);
-    assert_eq!(class_counts(one.iter().map(|c| c.class)), CLASSES);
-    assert_eq!(
-        class_counts(one.iter().map(|c| c.class)),
-        [
-            ("rfc", 2),
-            ("salted", 16),
-            ("mutation", 83),
-            ("trap", 48),
-            ("range", 9),
-            ("index", 5)
-        ]
-    );
-    assert_eq!(one.len(), 163);
+    let counts = [
+        ("salted", 16),
+        ("index", 5),
+        ("header", 21),
+        ("range", 12),
+        ("shape", 8),
+        ("mutation", 87),
+        ("trap", 48),
+    ];
+    assert_eq!(class_counts(one.iter().map(|c| c.class)), counts);
+    assert_eq!(CLASSES, counts);
+    assert_eq!(one.len(), 197);
+    let starts = [SALTED, INDEX, HEADER, RANGE, SHAPE, MUTATION, TRAP];
+    for ((class, _), start) in counts.iter().zip(starts) {
+        assert_eq!(one[start].class, *class);
+        assert!(start == 0 || one[start - 1].class != *class);
+    }
     assert_eq!(one, iface::verify_cases(1), "not a function of the seed");
     let salted_qs = |seed| -> Vec<i64> {
         iface::verify_lms(seed)
@@ -101,17 +125,11 @@ fn verify_cases_have_six_classes_in_order() {
     let or_error = Expect::IntOrError(BigInt::from(-1));
     for c in &one {
         match c.class {
-            "mutation" | "trap" => assert_eq!(c.expect, minus_one),
-            _ => {}
+            "salted" | "index" => assert!(matches!(&c.expect, Expect::Int(q) if *q >= 0.into())),
+            "shape" => assert_eq!(c.expect, or_error),
+            _ => assert_eq!(c.expect, minus_one),
         }
     }
-    let range: Vec<&Expect> = one
-        .iter()
-        .filter(|c| c.class == "range")
-        .map(|c| &c.expect)
-        .collect();
-    assert_eq!(range[..6], [&minus_one; 6]);
-    assert_eq!(range[6..], [&or_error; 3]);
     let lms = iface::verify_lms(1);
     let index: Vec<i64> = lms
         .iter()
@@ -119,41 +137,108 @@ fn verify_cases_have_six_classes_in_order() {
         .map(q_of)
         .collect();
     assert_eq!(index[..4], [0, 1, 1022, 1023]);
-    // The rfc class is the Appendix F vectors; salted and index leaves are distinct.
-    let rfc: Vec<i64> = lms.iter().filter(|c| c.class == "rfc").map(q_of).collect();
-    assert_eq!(rfc, [170, 100]);
     let leaves: HashSet<i64> = q1.iter().chain(&index).copied().collect();
     assert_eq!(leaves.len(), 21);
     assert!(q1.iter().all(|q| ![0, 1, 1022, 1023].contains(q)));
-    let names: Vec<&str> = lms
-        .iter()
-        .filter(|c| c.class == "range")
-        .map(|c| c.what.as_str())
-        .collect();
     assert_eq!(
-        names,
+        names(&lms, "range"),
         [
             "q_ge_2h",
-            "unknown_ots",
-            "unknown_lms",
-            "lms_type_mismatch_key",
-            "L_mismatch",
-            "Nspk_mismatch",
-            "truncated",
-            "extended",
-            "empty_sig"
+            "q_max",
+            "sig_ots_w8",
+            "sig_ots_unassigned",
+            "sig_lms_h15",
+            "sig_lms_unassigned",
+            "pk_ots_w8",
+            "pk_ots_unassigned",
+            "pk_lms_h5",
+            "pk_lms_unassigned",
+            "pk_L_2",
+            "sig_Nspk_1"
         ]
     );
+    assert_eq!(
+        names(&lms, "shape"),
+        [
+            "sig_truncated",
+            "sig_extended",
+            "sig_empty",
+            "pk_truncated",
+            "pk_extended_zero",
+            "pk_extended_byte",
+            "pk_empty",
+            "pk_prefix4"
+        ]
+    );
+    let shapes: Vec<(usize, usize)> = lms[SHAPE..MUTATION]
+        .iter()
+        .map(|c| (c.pk.len(), c.sig.len()))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (60, 2511),
+            (60, 2513),
+            (60, 0),
+            (59, 2512),
+            (61, 2512),
+            (61, 2512),
+            (0, 2512),
+            (4, 2512)
+        ]
+    );
+}
+
+/// The header class sets each of the three high bytes of each of the seven
+/// u32 header fields, one byte per case, on salted[0]; q's third byte is
+/// set so that q is at least 1024.
+#[test]
+fn the_header_class_covers_every_high_byte() {
+    for seed in [1, 2, 3] {
+        let cs = iface::verify_lms(seed);
+        let s0 = &cs[SALTED];
+        let fields = [
+            (false, sig_off::NSPK),
+            (false, sig_off::Q),
+            (false, sig_off::OTS),
+            (false, sig_off::LMS),
+            (true, pk_off::L),
+            (true, pk_off::LMS),
+            (true, pk_off::OTS),
+        ];
+        let mut k = HEADER;
+        for (in_pk, off) in fields {
+            for b in 0..3 {
+                let c = &cs[k];
+                let (got, base) = if in_pk {
+                    (&c.pk, &s0.pk)
+                } else {
+                    (&c.sig, &s0.sig)
+                };
+                assert_eq!(c.msg, s0.msg);
+                let diff: Vec<usize> = (0..base.len()).filter(|&i| got[i] != base[i]).collect();
+                assert_eq!(diff, [off + b], "seed {seed} {}", c.what);
+                assert_ne!(got[off + b], 0);
+                if in_pk {
+                    assert_eq!(c.sig, s0.sig);
+                } else {
+                    assert_eq!(c.pk, s0.pk);
+                }
+                if !in_pk && off == sig_off::Q && b == 2 {
+                    let q = u32::from_be_bytes(c.sig[4..8].try_into().unwrap());
+                    assert!(q >= 1024, "seed {seed}: q = {q}");
+                }
+                k += 1;
+            }
+        }
+        assert_eq!(k, RANGE);
+    }
 }
 
 /// A case's three arguments.
 type Args<'a> = (&'a [u8], &'a [u8], &'a [u8]);
 
 /// Pairs of identical cases (by label): there must be none (Ruling B23).
-/// Before the redraw rule, the `lms_type` mutation could equal `range`'s
-/// `unknown_lms` (bit 0 of the typecode turns 6 into 7; 1/32 per seed,
-/// e.g. seeds 2, 12, 29) and the `I_in_pk` mutation a `trap` I byte (1/255,
-/// e.g. seed 62).
 fn duplicates(cs: &[LmsCase]) -> Vec<(String, String)> {
     let kit: Vec<_> = cs.iter().map(LmsCase::to_case).collect();
     let labels = harness::labels(&kit);
@@ -170,19 +255,55 @@ fn duplicates(cs: &[LmsCase]) -> Vec<(String, String)> {
     pairs
 }
 
-/// No two cases of one seed share their arguments, for seeds 1..=256
-/// (generated on all cores: about 4 s of key generation per seed).
+/// Seeds whose mutations or traps redraw, with what redraws, from the
+/// 256-seed sweep below (22 of 256 seeds redraw: 4, 6, 28, 30, 39, 50, 60,
+/// 73, 76, 89, 91, 104, 105, 115, 136, 146, 169, 197, 234, 242, 243, 251),
+/// one of each kind: the redraw rule is exercised on every run.
+const REDRAW_SEEDS: [(u64, &[&str]); 5] = [
+    (4, &["mutation pk_lms_type"]),
+    (6, &["mutation lms_type"]),
+    (30, &["mutation Nspk"]),
+    (104, &["mutation pk_ots_type"]),
+    (115, &["mutation Nspk", "trap I1"]),
+];
+
+/// No two cases of a seed share their arguments, on seeds where a mutation
+/// or trap had to redraw and on 1, 7 and 1000, where none does.
 #[test]
-fn no_two_cases_of_a_seed_share_their_arguments() {
+fn no_repeated_case_and_the_redraws_happen() {
+    for (seed, want) in REDRAW_SEEDS {
+        let (cs, redrawn) = iface::verify_lms_traced(seed);
+        assert_eq!(redrawn, want, "seed {seed}");
+        assert_eq!(duplicates(&cs), [], "seed {seed}");
+    }
+    for seed in [1, 7, 1000] {
+        let (cs, redrawn) = iface::verify_lms_traced(seed);
+        assert_eq!(redrawn, Vec::<String>::new(), "seed {seed}");
+        assert_eq!(duplicates(&cs), [], "seed {seed}");
+    }
+}
+
+/// Seeds 1..=256: no repeated case; prints the seeds that redraw. Slow
+/// (about 4 s of key generation per seed, on every core): run with
+/// `cargo test --test lms_iface -- --ignored --nocapture`.
+/// A seed, what redraws on it and its repeated cases.
+type Sweep = (u64, Vec<String>, Vec<(String, String)>);
+
+#[test]
+#[ignore]
+fn no_repeated_case_over_256_seeds() {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
-    let found: Vec<(u64, Vec<(String, String)>)> = std::thread::scope(|scope| {
+    let mut found: Vec<Sweep> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 scope.spawn(move || {
                     (1..=256u64)
                         .filter(|s| s % threads == t)
-                        .map(|s| (s, duplicates(&iface::verify_lms(s))))
-                        .filter(|(_, d)| !d.is_empty())
+                        .map(|s| {
+                            let (cs, redrawn) = iface::verify_lms_traced(s);
+                            (s, redrawn, duplicates(&cs))
+                        })
+                        .filter(|(_, r, d)| !r.is_empty() || !d.is_empty())
                         .collect::<Vec<_>>()
                 })
             })
@@ -192,20 +313,20 @@ fn no_two_cases_of_a_seed_share_their_arguments() {
             .flat_map(|h| h.join().unwrap())
             .collect()
     });
-    assert!(found.is_empty(), "{found:?}");
+    found.sort();
+    for (s, r, _) in &found {
+        println!("seed {s} redraws {r:?}");
+    }
+    assert!(found.iter().all(|(_, _, d)| d.is_empty()), "{found:?}");
 }
 
-/// The redraw rule changes nothing where no collision happens: the cases
-/// of seed 1 (no collision) are the plan's construction, byte for byte.
-/// sha256 over, for each case in order, u32 BE len || bytes of pk, msg and
-/// sig, then the expectation's text and a newline. Regression pin, computed
-/// by this generator; the cases equal those made before Ruling B23 (the
-/// Task 4 report compares `cases --raw` before and after for seeds 1, 7
-/// and 1000).
-#[test]
-fn seed_one_is_the_plans_construction() {
+/// sha256 over a seed's verify cases, in order: for each case, its raw
+/// public key, message and signature bytes (not their Data encoding), each
+/// as u32 BE length || bytes, then its expectation as text (`q`, `-1` or
+/// `-1|error`) and a newline.
+fn case_set_sha256(seed: u64) -> String {
     let mut h = Sha256::new();
-    for c in iface::verify_lms(1) {
+    for c in iface::verify_lms(seed) {
         for b in [&c.pk, &c.msg, &c.sig] {
             h.update((b.len() as u32).to_be_bytes());
             h.update(b);
@@ -217,44 +338,82 @@ fn seed_one_is_the_plans_construction() {
         };
         h.update(format!("{e}\n"));
     }
-    assert_eq!(
-        hex(&h.finalize()),
-        "b97550dd0997eadbb806da544d73f41391aa3483ceb086a39b903087977e9873"
-    );
+    hex(&h.finalize())
 }
 
-/// What a rejection case changed: every mutation is one bit of salted[0]
-/// (pk, msg or sig), every trap one byte of its pk; the range cases are
-/// the fixed edits. Every valid case verifies under hbs-lms, every
-/// rejection case does not, and no two cases are the same.
+/// Regression pins of the construction (computed by this generator; see
+/// `case_set_sha256` for the bytes covered).
+const PINS: [(u64, &str); 3] = [
+    (
+        1,
+        "ecd212dcfb5e651692e69f991e93b9639d7d89ff3253fb43beeff84e6faf20a7",
+    ),
+    (
+        7,
+        "040fd06053355e69d297d960e991a89f43ce45939779832c59f5a9fd6be70a9c",
+    ),
+    (
+        1000,
+        "e081820fc4ca48a97bdfba402e9b6bf632190bbd7ee831f767811702c4d4c0cb",
+    ),
+];
+
+#[test]
+fn the_case_sets_of_seeds_1_7_1000_are_pinned() {
+    for (seed, want) in PINS {
+        assert_eq!(case_set_sha256(seed), want, "seed {seed}");
+    }
+}
+
+/// Panics raised inside hbs-lms (its signature parser unwraps) are caught
+/// and counted as rejections; this hook keeps them off the test output.
+/// Every other panic is printed as usual.
+fn quiet_hbs_lms_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let in_hbs = info
+                .location()
+                .is_some_and(|l| l.file().contains("hbs-lms"));
+            if !in_hbs {
+                default(info);
+            }
+        }));
+    });
+}
+
+fn hbs_lms_accepts(c: &LmsCase) -> bool {
+    quiet_hbs_lms_panics();
+    std::panic::catch_unwind(|| hbs_lms::verify::<Sha256_256>(&c.msg, &c.sig, &c.pk).is_ok())
+        .unwrap_or(false)
+}
+
+/// Rejection cases hbs-lms 0.2.0-alpha.1 accepts: it ignores bytes after a
+/// complete signature or key. RFC 8554, the Python reference and the
+/// baseline reject them; hbs-lms builds cases and is not the oracle.
+const HBS_LMS_LAX: [&str; 3] = ["sig_extended", "pk_extended_zero", "pk_extended_byte"];
+
+/// Every mutation is one bit of salted[0] (pk, msg or sig), every trap one
+/// byte of its pk. Every valid case verifies under hbs-lms, and every
+/// rejection case does not, but for hbs-lms's known laxness.
 #[test]
 fn every_case_is_what_its_class_says() {
     for seed in [1, 2, 3] {
         let cs = iface::verify_lms(seed);
-        let s0 = cs.iter().find(|c| c.class == "salted").unwrap().clone();
-        assert_eq!(duplicates(&cs), [], "seed {seed}");
+        let s0 = cs[SALTED].clone();
+        let mut lax = Vec::new();
         for c in &cs {
             let id = format!("seed {seed} {} {}", c.class, c.what);
-            // hbs-lms 0.2.0-alpha.1 panics (an unwrap in its signature
-            // parser) on an unknown LM-OTS typecode: a panic is a rejection.
-            let hbs = std::panic::catch_unwind(|| {
-                hbs_lms::verify::<Sha256_256>(&c.msg, &c.sig, &c.pk).is_ok()
-            })
-            .unwrap_or(false);
+            let hbs = hbs_lms_accepts(c);
             match c.class {
-                "rfc" | "salted" | "index" => {
+                "salted" | "index" => {
                     assert!(hbs, "{id}: hbs-lms rejects a valid case");
-                    if c.class != "rfc" {
-                        let q = u32::from_be_bytes(c.sig[4..8].try_into().unwrap());
-                        assert_eq!(i64::from(q), q_of(c), "{id}");
-                    }
+                    let q = u32::from_be_bytes(c.sig[4..8].try_into().unwrap());
+                    assert_eq!(i64::from(q), q_of(c), "{id}");
                 }
-                // hbs-lms 0.2.0-alpha.1 ignores bytes after a complete
-                // signature, so it accepts `extended`; RFC 8554 (and the
-                // Python reference, which the cross-check test runs on
-                // every case) rejects it.
-                _ if c.what == "extended" => assert!(hbs, "{id}: hbs-lms changed"),
-                _ => assert!(!hbs, "{id}: hbs-lms accepts a rejection case"),
+                _ if hbs => lax.push(c.what.clone()),
+                _ => {}
             }
             let bits = |a: &[u8], b: &[u8]| -> u32 {
                 a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
@@ -273,6 +432,18 @@ fn every_case_is_what_its_class_says() {
                 _ => {}
             }
         }
+        assert_eq!(lax, HBS_LMS_LAX, "seed {seed}");
+        // The mutations reach every field of the key but the root (the
+        // traps cover the root): L, both typecodes and I.
+        let pk_regions: Vec<&str> = cs[MUTATION..TRAP]
+            .iter()
+            .filter(|c| c.pk != s0.pk)
+            .map(|c| c.what.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(
+            pk_regions,
+            ["pk_L", "pk_lms_type", "pk_ots_type", "I_in_pk"]
+        );
     }
 }
 
@@ -288,10 +459,10 @@ fn run_cases(args: &[&str]) -> Value {
 fn cases_bin_prints_the_kit_format() {
     let v = run_cases(&["--seed", "1", "--set", "verify"]);
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 163);
-    assert_eq!(cases[0]["id"], "rfc.0");
-    assert_eq!(cases[2]["id"], "salted.0");
-    assert_eq!(cases[162]["id"], "index.4");
+    assert_eq!(cases.len(), 197);
+    assert_eq!(cases[0]["id"], "salted.0");
+    assert_eq!(cases[INDEX]["id"], "index.0");
+    assert_eq!(cases[196]["id"], "trap.47");
     let lms = iface::verify_lms(1);
     for (c, l) in cases.iter().zip(&lms) {
         assert_eq!(c.as_object().unwrap().len(), 2, "{c}");
@@ -310,7 +481,7 @@ fn cases_bin_prints_the_kit_format() {
     );
     let raw = run_cases(&["--seed", "1", "--set", "verify", "--raw"]);
     let raw = raw["cases"].as_array().unwrap();
-    assert_eq!(raw.len(), 163);
+    assert_eq!(raw.len(), 197);
     for (c, l) in raw.iter().zip(&lms) {
         let keys: Vec<&str> = c.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         assert_eq!(keys, ["expect", "id", "msg", "pk", "sig"], "{c}");
@@ -322,23 +493,34 @@ fn cases_bin_prints_the_kit_format() {
         };
         assert_eq!(c["expect"], want);
     }
-    assert_eq!(raw[0]["expect"], 170);
-    assert_eq!(raw[155]["expect"], "-1|error");
-    assert_eq!(raw[155]["id"], "range.6");
+    assert_eq!(raw[SHAPE]["expect"], "-1|error");
+    assert_eq!(raw[SHAPE]["id"], "shape.0");
     // --classes keeps the named classes and their ids.
-    let sub = run_cases(&["--seed", "1", "--set", "verify", "--classes", "rfc,range"]);
+    let sub = run_cases(&["--seed", "1", "--set", "verify", "--classes", "index,shape"]);
     let ids: Vec<&str> = sub["cases"]
         .as_array()
         .unwrap()
         .iter()
         .map(|c| c["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids.len(), 11);
-    assert_eq!((ids[0], ids[2], ids[10]), ("rfc.0", "range.0", "range.8"));
+    assert_eq!(ids.len(), 13);
+    assert_eq!((ids[0], ids[5], ids[12]), ("index.0", "shape.0", "shape.7"));
+    // `rfc` is not a class: the message lists the classes and the contract.
+    let out = Command::new(CASES)
+        .args(["--seed", "1", "--set", "verify", "--classes", "rfc"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("this set has salted,index,header,range,shape,mutation,trap")
+            && err.contains(iface::CONTRACT),
+        "{err}"
+    );
     // Errors: exit 2, nothing on stdout.
     for bad in [
-        &["--seed", "1", "--set", "verify", "--classes", "rfc,nope"][..],
-        &["--seed", "1", "--set", "workload", "--classes", "rfc"],
+        &["--seed", "1", "--set", "verify", "--classes", "rfc"][..],
+        &["--seed", "1", "--set", "verify", "--classes", "salted,nope"],
+        &["--seed", "1", "--set", "workload", "--classes", "salted"],
         &["--seed", "x", "--set", "verify"],
         &["--set", "verify"],
         &["--seed", "1", "--set", "other"],
@@ -349,12 +531,20 @@ fn cases_bin_prints_the_kit_format() {
     }
 }
 
-fn lms_ref() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../crosscheck/lms_ref.py")
+fn crosscheck(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crosscheck")
+        .join(file)
 }
 
-/// `cases --raw` piped into `python3 -I -B lms_ref.py --check -` (no
-/// bytecode is written into the tree).
+/// `python3 -I -B` (no bytecode written into the tree).
+fn python() -> Command {
+    let mut c = Command::new("python3");
+    c.args(["-I", "-B"]).env("PYTHONDONTWRITEBYTECODE", "1");
+    c
+}
+
+/// `cases --raw` piped into `python3 -I -B lms_ref.py --check -`.
 fn python_check(args: &[&str]) -> (i32, Value) {
     let raw = Command::new(CASES)
         .args(args)
@@ -362,10 +552,8 @@ fn python_check(args: &[&str]) -> (i32, Value) {
         .output()
         .unwrap();
     assert!(raw.status.success());
-    let mut py = Command::new("python3")
-        .args(["-I", "-B"])
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .arg(lms_ref())
+    let mut py = python()
+        .arg(crosscheck("lms_ref.py"))
         .args(["--check", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -389,7 +577,7 @@ fn the_python_reference_agrees_with_every_case() {
         let (code, r) = python_check(&["--seed", seed, "--set", "verify"]);
         assert_eq!(
             (code, &r["ok"], &r["n"], &r["malformed"]),
-            (0, &json!(true), &json!(163), &json!(0)),
+            (0, &json!(true), &json!(197), &json!(0)),
             "seed {seed}: {r}"
         );
     }
@@ -401,13 +589,88 @@ fn the_python_reference_agrees_with_every_case() {
     );
 }
 
+/// Mutants that answer every input as the contract does, so no case can
+/// catch them (they are not wrong verifiers), with the reason.
+const NOT_WRONG: [(&str, &str); 1] = [(
+    "truncated_path",
+    "accepts a signature cut short in its path and climbs with the short or \
+     missing nodes, but then the computed root cannot equal the key's root \
+     (short of a SHA-256 second preimage), so it returns -1 exactly where \
+     the contract does",
+)];
+
+/// The mutant suite: every wrong verifier in `lms_mutants.py` fails at
+/// least one case on every seed 1..=8, and the unmutated model passes them
+/// all. Prints, per mutant, the class that caught it first on each seed.
+#[test]
+fn every_shortcut_fails_a_case_on_every_seed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lms-mutants");
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<PathBuf> = (1..=8).map(|s| dir.join(format!("seed{s}.json"))).collect();
+    let children: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let seed = (i + 1).to_string();
+            Command::new(CASES)
+                .args(["--seed", &seed, "--set", "verify", "--raw"])
+                .stdout(std::fs::File::create(f).unwrap())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut c in children {
+        assert!(c.wait().unwrap().success());
+    }
+    let out = python()
+        .arg(crosscheck("lms_mutants.py"))
+        .args(&files)
+        .output()
+        .expect("python3 runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for f in &files {
+        let key = f.to_str().unwrap();
+        assert_eq!(r["model"][key], json!([]), "the model fails {key}");
+    }
+    let mutants = r["mutants"].as_object().unwrap();
+    assert!(mutants.len() >= 30, "{}", mutants.len());
+    let mut survivors = Vec::new();
+    for (name, per) in mutants {
+        let first: Vec<Option<&str>> = files
+            .iter()
+            .map(|f| per[f.to_str().unwrap()].as_str())
+            .collect();
+        if first.iter().all(Option::is_none) {
+            survivors.push(name.as_str());
+            continue;
+        }
+        let missed: Vec<usize> = (0..first.len()).filter(|&i| first[i].is_none()).collect();
+        assert!(
+            missed.is_empty(),
+            "{name} survives seeds {missed:?} (0-based)"
+        );
+        let classes: Vec<&str> = first
+            .iter()
+            .map(|id| id.unwrap().split('.').next().unwrap())
+            .collect();
+        println!("mutant {name:<16} first caught by {}", classes.join(" "));
+    }
+    let not_wrong: Vec<&str> = NOT_WRONG.iter().map(|(n, _)| *n).collect();
+    assert_eq!(survivors, not_wrong);
+}
+
 #[test]
 fn the_baseline_passes_every_class() {
     for seed in [1, 2] {
         let v = verify(BASE, &iface::verify_cases(seed), &mainnet().unwrap());
         assert_eq!(
             v["detail"],
-            "163 cases passed: rfc 2, salted 16, mutation 83, trap 48, range 9, index 5",
+            "197 cases passed: salted 16, index 5, header 21, range 12, shape 8, mutation 87, trap 48",
             "{v}"
         );
     }
@@ -433,23 +696,25 @@ fn workload_1000_reproduces_the_spike() {
     );
 }
 
+/// The committed reference program is a general HSS verifier: on the
+/// RFC 8554 Appendix F vectors (L = 2, H5/W8; outside the contract, and not
+/// verify cases) it returns their leaf indices, at these costs. A fact
+/// about this program, not a requirement on submissions.
 #[test]
-fn the_rfc_cases_cost_what_the_spike_measured() {
+fn the_reference_program_is_a_general_hss_verifier() {
     let costs = mainnet().unwrap();
     let program = read_program(BASE, &costs).unwrap();
-    let rfc: Vec<_> = iface::verify_cases(1)
-        .into_iter()
-        .filter(|c| c.class == "rfc")
-        .map(|c| c.args)
+    let rfc: Vec<_> = rfc_vectors()
+        .iter()
+        .map(|r| vec![data::bytes(&r.pk), data::bytes(&r.msg), data::bytes(&r.sig)])
         .collect();
     let e = evaluate_cases(&program, None, &rfc, &costs, costs.eval_cap()).unwrap();
     let got: Vec<(Outcome, i64, i64)> = e
         .iter()
         .map(|e| (e.outcome.clone(), e.used.cpu, e.used.mem))
         .collect();
-    // Measured here; within 2% of the spike's 35.7e9 / 43.6e6 and 21.8e9 /
-    // 28.9e6 (recorded in challenges/aiken-lms/README.md). Both are over one
-    // transaction's 10e9 cpu, under the evaluation cap (100e9 / 165e6).
+    // Within 2% of the spike's 35.7e9 / 43.6e6 and 21.8e9 / 28.9e6
+    // (recorded in challenges/aiken-lms/README.md).
     assert_eq!(
         got,
         [
@@ -466,15 +731,14 @@ fn program(src: &str) -> String {
     hex(&p.to_flat().unwrap())
 }
 
-/// The three IntOrError(-1) cases (truncated, extended, empty_sig) accept
-/// an evaluation error with an accepted code, and refuse running out of
-/// budget, an evaluator panic and the evaluator's own `overflow`.
+/// The `shape` cases (IntOrError(-1)) accept an evaluation error with an
+/// accepted code, and refuse running out of budget, an evaluator panic and
+/// the evaluator's own `overflow`.
 #[test]
 fn the_error_cases_accept_only_genuine_evaluation_errors() {
     let c = mainnet().unwrap();
-    // range[6..9]: cases 2 + 16 + 83 + 48 + 6 = 155 to 157.
-    let tail: Vec<_> = iface::verify_cases(1)[155..158].to_vec();
-    assert!(tail
+    let shape: Vec<_> = iface::verify_cases(1)[SHAPE..MUTATION].to_vec();
+    assert!(shape
         .iter()
         .all(|t| t.expect == Expect::IntOrError(BigInt::from(-1))));
     let three = |body: &str| {
@@ -483,10 +747,10 @@ fn the_error_cases_accept_only_genuine_evaluation_errors() {
         ))
     };
     let error = three("(error)");
-    let v = verify(error.as_bytes(), &tail, &c);
+    let v = verify(error.as_bytes(), &shape, &c);
     assert_eq!(v["ok"], true, "{v}");
     let minus_one = three("(con integer -1)");
-    assert_eq!(verify(minus_one.as_bytes(), &tail, &c)["ok"], true);
+    assert_eq!(verify(minus_one.as_bytes(), &shape, &c)["ok"], true);
     for (body, got) in [
         (
             "[[[(builtin sliceByteString) (con integer 18446744073709551616)] (con integer 1)] [(builtin unBData) sig]]",
@@ -499,10 +763,10 @@ fn the_error_cases_accept_only_genuine_evaluation_errors() {
         ("[(lam x [x x]) (lam x [x x])]", "budget exceeded"),
         ("(con integer 0)", "0"),
     ] {
-        let v = verify(three(body).as_bytes(), &tail, &c);
+        let v = verify(three(body).as_bytes(), &shape, &c);
         assert_eq!(
             v["detail"],
-            format!("range[0]: expected -1 or an error, got {got}"),
+            format!("shape[0]: expected -1 or an error, got {got}"),
             "{body}: {v}"
         );
         assert!(v.get("infra").is_none(), "{v}");
@@ -510,7 +774,7 @@ fn the_error_cases_accept_only_genuine_evaluation_errors() {
     // A plain -1 case does not accept an error at all.
     let v = verify(
         error.as_bytes(),
-        &iface::verify_cases(1)[2 + 16..2 + 16 + 1],
+        &iface::verify_cases(1)[MUTATION..MUTATION + 1],
         &c,
     );
     assert!(
@@ -528,8 +792,11 @@ fn the_limits_follow_the_number_of_cases() {
     let secs = |l: uplc_kit::watchdog::Limits| (l.case.as_secs_f64(), l.total.as_secs_f64());
     let v = harness::verify_limits(&iface::verify_cases(1));
     let b = harness::bench_phase_limits(&iface::workload(1));
-    assert_eq!(secs(v), (90.0, 60.0 + 163.0 * 0.8));
-    assert_eq!(secs(b), (90.0, 60.0 + 64.0 * 0.8));
+    let near = |(c, t): (f64, f64), want: (f64, f64)| {
+        assert!(c == want.0 && (t - want.1).abs() < 1e-9, "{c} {t}")
+    };
+    near(secs(v), (90.0, 217.6));
+    near(secs(b), (90.0, 111.2));
     assert!(secs(v).1 < 3_600.0 && 2.0 * secs(b).1 < 3_600.0);
 }
 
@@ -544,14 +811,19 @@ fn kit_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The debug `uplc-judge` of this workspace: built by `cargo test` of the
-/// whole workspace (the kit's own tests use it), else built here.
+/// This workspace's `uplc-judge`, in the profile this test was built with:
+/// built by `cargo test` of the whole workspace (the kit's own tests use
+/// it), else built here.
 fn uplc_judge() -> PathBuf {
     let exe =
         Path::new(CASES).with_file_name(format!("uplc-judge{}", std::env::consts::EXE_SUFFIX));
     if !exe.exists() {
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "uplc-kit", "--bin", "uplc-judge"])
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.args(["build", "-p", "uplc-kit", "--bin", "uplc-judge"]);
+        if !cfg!(debug_assertions) {
+            cargo.arg("--release");
+        }
+        let status = cargo
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
             .status()
             .expect("cargo runs");
@@ -607,7 +879,7 @@ fn every_id_is_one_the_judge_accepts() {
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{v}");
-    assert_eq!(v["summary"]["n"], 163, "{}", v["summary"]);
+    assert_eq!(v["summary"]["n"], 197, "{}", v["summary"]);
     assert_eq!(v["summary"]["errors"], 0, "{}", v["summary"]);
     let ids: Vec<&str> = v["cases"]
         .as_array()
@@ -615,5 +887,8 @@ fn every_id_is_one_the_judge_accepts() {
         .iter()
         .map(|c| c["id"].as_str().unwrap())
         .collect();
-    assert_eq!((ids[0], ids[2], ids[162]), ("rfc.0", "salted.0", "index.4"));
+    assert_eq!(
+        (ids[0], ids[INDEX], ids[196]),
+        ("salted.0", "index.0", "trap.47")
+    );
 }

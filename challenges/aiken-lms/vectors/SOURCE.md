@@ -11,7 +11,7 @@
 - **TC1** is HSS L=2 with `LMS_SHA256_M32_H5` / `LMOTS_SHA256_N32_W8` at both levels. Its signature is at global leaf index 170 (q = 5 in the top tree, q = 10 in the bottom one).
 - **TC2** is HSS L=2 with `LMS_SHA256_M32_H10` / `LMOTS_SHA256_N32_W4` above `LMS_SHA256_M32_H5` / `LMOTS_SHA256_N32_W8`. Its signature is at global leaf index 100 (q = 3 in the top tree, q = 4 in the bottom one).
 
-This challenge's parameter set (HSS L=1, `LMS_SHA256_M32_H10`, `LMOTS_SHA256_N32_W4`) appears in the RFC only as TC2's top level. Neither case is a valid input for a challenge program. They are used to check the judge's own LMS code (hbs-lms and the Python reference in `judge/crosscheck/lms_ref.py`) against the published values.
+This challenge's contract is HSS L=1, `LMS_SHA256_M32_H10`, `LMOTS_SHA256_N32_W4` and nothing else (`judge/harness/src/iface.rs`). That parameter set appears in the RFC only as TC2's top level. Neither case is a valid input for a challenge program, and neither is a verify case. They check the judge's own LMS code (hbs-lms and the Python reference in `judge/crosscheck/lms_ref.py`) against the published values. A harness test (`lms_iface.rs`, `the_reference_program_is_a_general_hss_verifier`) also pins that the committed reference program, a general HSS verifier, returns 170 and 100 on them: a fact about that program, not a requirement on submissions.
 
 ## No other published vectors
 
