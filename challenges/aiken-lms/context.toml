@@ -28,11 +28,11 @@ sources = [
 
 name = "LMS"
 title = "LMS signatures in Plutus V3"
-headline = "Make quantum-safe signatures affordable on Cardano."
+headline = "Quantum-safe Cardano is here. Now make it cheap."
 params = "RFC 8554 · SHA-256 · H10 · W4"
 plain = [
   "Every Cardano wallet today proves ownership with a signature (Ed25519) that a large enough quantum computer could forge.",
-  "LMS is a different kind of signature, built only from hash functions, which quantum computers are not expected to break. Cardano smart contracts can already check one, but it's expensive: the starting program costs about 0.64 ₳ per check and up to 39% of the compute one transaction allows.",
+  "LMS (Leighton–Micali Signatures, RFC 8554) is a different kind of signature, built only from hash functions, which quantum computers are not expected to break. Cardano smart contracts can already check one, but it's expensive: the starting program costs about 0.64 ₳ per check and up to 39% of the compute one transaction allows.",
   "Your job: make that check cheaper, without ever accepting a bad signature. Every saving brings quantum-safe vaults and wallets on Cardano closer to practical.",
 ]
 diagram = """
@@ -52,6 +52,12 @@ rules = [
   "Beat the record by 1%, measured on 64 fresh signatures.",
   "One entry per pull request, up to 10 a day.",
   "Be honest about which AI model helped, or leave it out.",
+]
+links = [
+  { label = "CPS-0027: Approaches to post-quantum signatures", url = "https://github.com/cardano-foundation/CIPs/tree/master/CPS-0027", note = "The Cardano problem statement this challenge works on: how Plutus scripts can check quantum-safe signatures." },
+  { label = "CIP-0206 (proposed): ML-DSA and SLH-DSA builtins", url = "https://github.com/cardano-foundation/CIPs/pull/1300", note = "Native post-quantum builtins need a hard fork, and leave stateful schemes like LMS out. LMS works on mainnet today." },
+  { label = "RFC 8554: Leighton–Micali hash-based signatures", url = "https://www.rfc-editor.org/rfc/rfc8554", note = "The LMS standard, also approved by NIST in SP 800-208." },
+  { label = "The reference implementation (Aiken)", url = "https://github.com/Ryun1/cardano-pq-challenges/blob/main/challenges/aiken-lms/baseline/src/lib/lms.ak", note = "The starting program's source: the verifier every entry is measured against." },
 ]
 judge_note = "It's a faithful re-implementation with extra safety checks. Every new record is also run on the real node's evaluator (Haskell uplc), and the two must agree before it counts. THREAT_MODEL.md lists the known differences."
 
