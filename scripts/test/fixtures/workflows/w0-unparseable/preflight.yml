@@ -1,0 +1,4 @@
+name: Preflight
+on: [push
+jobs:
+  build: {

@@ -9,30 +9,48 @@
 # must fire for it, exactly (empty for the good case). The checker fails closed: a file that does
 # not parse, an empty file, a job with no steps or a key it does not know is a failure (W0).
 #
-# W0  structure: one YAML document; no anchors, aliases, tags, duplicate keys or yes/no/on/off;
-#     only known keys at the top, job, step and checkout `with:` levels; every job has steps.
+# W0  structure: a regular file (no symlink, no directory), at most 64 KiB, valid UTF-8, nested at
+#     most 32 deep, one YAML document; no anchors, aliases, tags, duplicate keys or yes/no/on/off;
+#     only known keys at the top, job and step levels; every job has steps. Any error while
+#     checking a file (a parser or file-system error, a stack overflow) is a W0 line, never a skip.
 # W1  every `uses:` is one of the five pinned `owner/repo@sha # vX.Y.Z` lines, character for character.
 # W2  no `run:` contains `${{`; expressions appear only under if/with/env/concurrency/outputs/
 #     environment/runs-on.
 # W3  every workflow has a top-level `permissions`.
 # W4  every job has `runs-on: ubuntu-24.04`.
 # W5  every actions/checkout has `persist-credentials: false`, except the `ssh-key` steps, which may
-#     appear only in comment.yml job comment and accept.yml job record.
-# W6  every trigger is one of the six policy events.
+#     appear only in comment.yml job comment and accept.yml job record, and only with `ref: main`.
+# W6  triggers: the key is literally `on`; every trigger is one of the six policy events; the file is
+#     one of the six in FILES and its `name` and trigger set are exactly its row (so names are unique,
+#     and the privileged jobs below run only on their file's triggers).
 # W7  `environment: results` only in comment.yml/comment and accept.yml/record (and `github-pages`
 #     only in site.yml/deploy); `secrets` only as those two jobs' checkout `ssh-key`.
 # W8  submission.yml (and any pull_request_target workflow): no `secrets`, no `environment`, and no
 #     permission other than `contents: read` (plus `actions: read` in its gate job).
-# W9  no file contains pull_request.title, pull_request.body, head_commit.message, head.ref or
-#     workflow_run.display_title.
-# W10 actions/checkout never takes `repository:`; in a pull_request_target or workflow_run workflow it
-#     checks out the default ref or `main` only (submission.yml's score job: the gate's `base` output).
+# W9  no file contains pull_request.title, pull_request.body, head_commit.message, head.ref, head.label,
+#     head_ref, head_branch or workflow_run.display_title, except the exact entries in TEXT_ALLOWED.
+#     W9 matches literal text only (lower-cased, ['x'] and [0] read as .x and .0). It does NOT catch
+#     toJSON(github.event), format()-built indexes, github.event.commits[*] fields, a script reading
+#     $GITHUB_EVENT_PATH, or an `env:` value that a script then uses unquoted.
+# W10 actions/checkout never takes `repository:`, and never a ref naming merge_commit_sha or refs/pull/;
+#     in a pull_request_target or workflow_run workflow it checks out the default ref or `main` only.
+#     The one exception: submission.yml's score job may check out `${{ needs.gate.outputs.base }}`,
+#     and only while the gate job's `outputs.base` is `${{ steps.gate.outputs.base }}` and step `gate`
+#     runs exactly `scripts/ci/gate.sh`.
 # W11 permissions are a mapping of known scopes to read/write/none (never write-all); no top-level
-#     write; a job-level write only in the jobs listed in WRITES below.
+#     write; a job-level write only in the jobs listed in WRITES (site.yml/deploy only while its one
+#     step is actions/deploy-pages).
 # W12 `continue-on-error` only as `true` on an actions/download-artifact step; never on a job or on a
 #     step that runs anything.
-# W13 the PR head's values (pull_request.head.*, github.head_ref, workflow_run.head_*) appear only
-#     inside an `env:` block.
+# W13 the PR head's values (pull_request.head.*, github.head_ref, workflow_run.head_*,
+#     workflow_run.pull_requests[n].head.*) appear only inside an `env:` block.
+# W14 action inputs: each pinned action takes only the `with:` keys in INPUTS. download-artifact: a
+#     `github-token` only as `${{ github.token }}`; in the deploy-key jobs its `path` is under
+#     `${{ runner.temp }}/`. upload-artifact: every `path` line is relative (or under
+#     `${{ runner.temp }}/`), with no other expression and no `..`.
+# W15 a workflow_run workflow fed by Submission carries the guard
+#     `github.event.workflow_run.event == 'pull_request_target'` on every job: as its `if` (alone, or
+#     followed by ` && ` and no `||`), or by needing a guarded job without always()/cancelled()/failure().
 set -euo pipefail
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -48,6 +66,12 @@ CHECKER=$(
   cat <<'RUBY'
 require 'yaml'
 
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = nil
+
+MAX_BYTES = 65_536
+MAX_DEPTH = 32
+
 PINNED = [
   'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
   'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1',
@@ -61,7 +85,25 @@ JOB_KEYS = %w[name needs if runs-on environment timeout-minutes permissions outp
               strategy env continue-on-error steps].freeze
 STEP_KEYS = %w[id name if uses with run env shell working-directory timeout-minutes
                continue-on-error].freeze
-CHECKOUT_WITH = %w[ref fetch-depth persist-credentials ssh-key repository].freeze
+# The workflow files there may be, each with its `name` and its exact set of triggers.
+FILES = {
+  'submission.yml' => ['Submission', %w[pull_request_target]],
+  'comment.yml' => ['Comment', %w[workflow_run]],
+  'accept.yml' => ['Accept', %w[push schedule workflow_dispatch]],
+  'site.yml' => ['Site', %w[push workflow_run schedule workflow_dispatch]],
+  'preflight.yml' => ['Preflight', %w[workflow_dispatch]],
+  'ci.yml' => ['CI', %w[pull_request push]]
+}.freeze
+# The `with:` keys each pinned action may take (`repository` on checkout is W10's to refuse).
+INPUTS = {
+  'actions/checkout' => %w[ref fetch-depth persist-credentials ssh-key repository],
+  'actions/upload-artifact' => %w[name path if-no-files-found],
+  'actions/download-artifact' => %w[name pattern path run-id github-token],
+  'actions/upload-pages-artifact' => %w[path],
+  'actions/deploy-pages' => []
+}.freeze
+RUNNER_TEMP = '${{ runner.temp }}/'.freeze
+GUARD = "github.event.workflow_run.event == 'pull_request_target'".freeze
 # Where `${{ }}` may appear: these keys, and everything beneath them.
 EXPR_TOP = %w[concurrency env].freeze
 EXPR_JOB = %w[if runs-on environment concurrency outputs env].freeze
@@ -76,9 +118,15 @@ WRITES = {
   %w[accept.yml next] => %w[actions],
   %w[site.yml deploy] => %w[pages id-token]
 }.freeze
+# A job whose WRITES hold only while its steps are exactly this one action.
+WRITES_ONLY_STEP = { %w[site.yml deploy] => 'actions/deploy-pages@' }.freeze
 UNTRUSTED_TEXT = ['pull_request.title', 'pull_request.body', 'head_commit.message', 'head.ref',
-                  'workflow_run.display_title'].freeze
-HEAD_VALUE = /pull_request\.head\b|github\.head_ref\b|workflow_run\.head_/.freeze
+                  'head.label', 'head_ref', 'head_branch', 'workflow_run.display_title'].freeze
+# The only places W9's text may appear: [file, job, step env key, exact value].
+TEXT_ALLOWED = [
+  ['comment.yml', 'resolve', 'HEAD_BRANCH', '${{ github.event.workflow_run.head_branch }}']
+].freeze
+HEAD_VALUE = /pull_request\.head\b|github\.head_ref\b|workflow_run\.head_|pull_requests\.(\d+|\*)\.head\b/.freeze
 
 Fail = Struct.new(:rule, :file, :job, :step, :msg) do
   def to_s
@@ -92,10 +140,44 @@ Wf = Struct.new(:file, :text, :ast, :data)
 
 # --- loading (W0 for anything that is not a plain, single YAML mapping) -------------------------
 
+class TooDeep < StandardError; end
+
+# Counts nesting from the parser's events, before any tree is built.
+class DepthGuard < Psych::Handler
+  def initialize
+    super
+    @depth = 0
+  end
+
+  def start_mapping(*)
+    deeper
+  end
+
+  def start_sequence(*)
+    deeper
+  end
+
+  def end_mapping
+    @depth -= 1
+  end
+
+  def end_sequence
+    @depth -= 1
+  end
+
+  def deeper
+    @depth += 1
+    raise TooDeep, "nested more than #{MAX_DEPTH} deep" if @depth > MAX_DEPTH
+  end
+end
+
 def load(path)
   file = File.basename(path)
-  text = File.read(path)
+  text = File.binread(path).force_encoding(Encoding::UTF_8)
+  return [nil, [Fail.new('W0', file, nil, nil, 'not valid UTF-8')]] unless text.valid_encoding?
   return [nil, [Fail.new('W0', file, nil, nil, 'empty file')]] if text.strip.empty?
+
+  Psych::Parser.new(DepthGuard.new).parse(text)
 
   docs = Psych.parse_stream(text).children
   unless docs.size == 1
@@ -115,7 +197,7 @@ def load(path)
     data = data.map { |k, v| [k == true ? 'on' : k, v] }.to_h
   end
   [Wf.new(file, text, ast, data), []]
-rescue Psych::Exception, ArgumentError => e
+rescue Psych::Exception, ArgumentError, TooDeep => e
   [nil, [Fail.new('W0', file, nil, nil, "does not parse: #{e.message.lines.first.to_s.strip}")]]
 end
 
@@ -203,9 +285,13 @@ def ast_get(node, key)
   nil
 end
 
-# A string as the runner's expressions read it: lower case, ['x'] and ["x"] written as .x
+# A string as the runner's expressions read it: lower case, ['x'], ["x"], [0] and [*] written as .x
 def normal(s)
-  s.downcase.gsub(/\[\s*['"]([^'"\]]*)['"]\s*\]/, '.\1')
+  s.downcase.gsub(/\[\s*['"]([^'"\]]*)['"]\s*\]/, '.\1').gsub(/\[\s*(\d+|\*)\s*\]/, '.\1')
+end
+
+def action(step)
+  step['uses'].is_a?(String) ? step['uses'].split('@').first.downcase : nil
 end
 
 # [job, step] that a key path points into (nil where it does not).
@@ -262,9 +348,6 @@ def w0_structure(wf)
       %w[with env].each do |k|
         add.call(id, sl, "`#{k}` is not a mapping of scalars") if step.key?(k) && !scalar_map?(step[k])
       end
-      next unless checkout?(step) && step['with'].is_a?(Hash)
-
-      (step['with'].keys - CHECKOUT_WITH).each { |k| add.call(id, sl, "unknown checkout input #{k}") }
     end
   end
   f
@@ -337,9 +420,12 @@ def w5_checkout_credentials(wf)
 
       with = step['with'].is_a?(Hash) ? step['with'] : {}
       if with.key?('ssh-key')
-        next if PRIVILEGED.include?([wf.file, id])
+        unless PRIVILEGED.include?([wf.file, id])
+          f << Fail.new('W5', wf.file, id, step_label(step, i), '`ssh-key` outside comment.yml/comment and accept.yml/record')
+        end
+        next if with['ref'] == 'main'
 
-        f << Fail.new('W5', wf.file, id, step_label(step, i), '`ssh-key` outside comment.yml/comment and accept.yml/record')
+        f << Fail.new('W5', wf.file, id, step_label(step, i), "`ssh-key` checkout of ref #{with['ref'].inspect}: only `ref: main`")
       elsif ![false, 'false'].include?(with['persist-credentials'])
         f << Fail.new('W5', wf.file, id, step_label(step, i), 'checkout without `persist-credentials: false`')
       end
@@ -349,12 +435,21 @@ def w5_checkout_credentials(wf)
 end
 
 def w6_triggers(wf)
+  f = []
+  add = ->(msg) { f << Fail.new('W6', wf.file, nil, nil, msg) }
+  keys = wf.ast.children.each_slice(2).map { |k, _| k.value }
+  add.call('the trigger key is not literally `on`') unless keys.include?('on')
   t = triggers(wf)
-  return [Fail.new('W6', wf.file, nil, nil, 'no triggers')] if t.empty?
-
-  t.reject { |e| EVENTS.include?(e) }.map do |e|
-    Fail.new('W6', wf.file, nil, nil, "trigger #{e.inspect} is not one of the policy events")
+  add.call('no triggers') if t.empty?
+  t.reject { |e| EVENTS.include?(e) }.each { |e| add.call("trigger #{e.inspect} is not one of the policy events") }
+  name, row = FILES[wf.file]
+  if row.nil?
+    add.call("not one of the workflow files #{FILES.keys.join(', ')}")
+  else
+    add.call("name #{wf.data['name'].inspect}, expected #{name.inspect}") unless wf.data['name'] == name
+    add.call("triggers #{t.sort.join(', ')}, expected #{row.sort.join(', ')}") unless t.sort == row.sort
   end
+  f
 end
 
 def w7_environment_and_secrets(wf)
@@ -417,13 +512,38 @@ end
 
 def w9_untrusted_text(wf)
   f = []
+  allowed = text_allowed_lines(wf)
   wf.text.lines.each_with_index do |line, i|
+    next if allowed.include?(i)
+
     n = normal(line)
     UNTRUSTED_TEXT.each do |needle|
       f << Fail.new('W9', wf.file, nil, nil, "line #{i + 1} contains #{needle}") if n.include?(needle)
     end
   end
   f
+end
+
+# Source lines (0-based) holding a TEXT_ALLOWED value, exactly, at its place.
+def text_allowed_lines(wf)
+  TEXT_ALLOWED.select { |file, _, _, _| file == wf.file }.flat_map do |_, job, key, value|
+    steps_node = ast_get(ast_get(ast_get(wf.ast, 'jobs'), job), 'steps')
+    next [] unless steps_node.is_a?(Psych::Nodes::Sequence)
+
+    steps_node.children.map { |st| ast_get(ast_get(st, 'env'), key) }
+              .select { |n| n.is_a?(Psych::Nodes::Scalar) && n.value == value && n.start_line == n.end_line }
+              .map(&:start_line)
+  end
+end
+
+# submission.yml's gate job hands its `base` output straight from step `gate`, which runs gate.sh.
+def gate_base_pinned?(wf)
+  gate = jobs(wf)['gate']
+  return false unless gate && gate['outputs'].is_a?(Hash) &&
+                      gate['outputs']['base'] == '${{ steps.gate.outputs.base }}'
+
+  named = steps(gate).map(&:first).select { |st| st['id'] == 'gate' }
+  named.size == 1 && named[0]['run'] == 'scripts/ci/gate.sh'
 end
 
 def w10_checkout_ref(wf)
@@ -437,11 +557,17 @@ def w10_checkout_ref(wf)
       if with.key?('repository')
         f << Fail.new('W10', wf.file, id, step_label(step, i), "checkout of repository #{with['repository'].inspect}")
       end
-      next unless pr_side && with.key?('ref')
+      next unless with.key?('ref')
 
       ref = with['ref']
+      if normal(ref.to_s) =~ /merge_commit_sha|refs\/pull\//
+        f << Fail.new('W10', wf.file, id, step_label(step, i), "checkout of ref #{ref.inspect}")
+        next
+      end
+      next unless pr_side
       next if ['main', 'refs/heads/main'].include?(ref)
-      next if [wf.file, id] == %w[submission.yml score] && ref == '${{ needs.gate.outputs.base }}'
+      next if [wf.file, id] == %w[submission.yml score] && ref == '${{ needs.gate.outputs.base }}' &&
+              gate_base_pinned?(wf)
 
       f << Fail.new('W10', wf.file, id, step_label(step, i), "checkout of ref #{ref.inspect} in a #{(triggers(wf) & %w[pull_request_target workflow_run]).join('/')} workflow")
     end
@@ -462,7 +588,7 @@ def w11_permissions(wf)
         next
       end
       next unless level == 'write'
-      next if job && WRITES.fetch([wf.file, job], []).include?(scope)
+      next if job && WRITES.fetch([wf.file, job], []).include?(scope) && only_step_ok?(wf, job)
 
       f << Fail.new('W11', wf.file, job, nil, "#{scope}: write not allowed #{job ? 'in this job' : 'at the top level'}")
     end
@@ -470,6 +596,14 @@ def w11_permissions(wf)
   check.call(wf.data['permissions'], nil) if wf.data.key?('permissions')
   jobs(wf).each { |id, job| check.call(job['permissions'], id) if job.key?('permissions') }
   f
+end
+
+def only_step_ok?(wf, job)
+  want = WRITES_ONLY_STEP[[wf.file, job]]
+  return true unless want
+
+  s = jobs(wf)[job]['steps']
+  s.is_a?(Array) && s.size == 1 && s[0].is_a?(Hash) && s[0]['uses'].to_s.start_with?(want)
 end
 
 def w12_continue_on_error(wf)
@@ -502,20 +636,88 @@ def w13_head_values_in_env(wf)
   f
 end
 
+def w14_action_inputs(wf)
+  f = []
+  jobs(wf).each do |id, job|
+    steps(job).each do |step, i|
+      allowed = INPUTS[action(step)]
+      next unless allowed # an action not pinned is W1's
+
+      with = step['with'].is_a?(Hash) ? step['with'] : {}
+      add = ->(msg) { f << Fail.new('W14', wf.file, id, step_label(step, i), msg) }
+      (with.keys - allowed).each { |k| add.call("#{action(step)} does not take `#{k}`") }
+      case action(step)
+      when 'actions/download-artifact'
+        if with.key?('github-token') && with['github-token'] != '${{ github.token }}'
+          add.call('download-artifact `github-token` other than ${{ github.token }}')
+        end
+        if PRIVILEGED.include?([wf.file, id]) && !with['path'].to_s.start_with?(RUNNER_TEMP)
+          add.call("download into #{with['path'].inspect} in a deploy-key job: only under #{RUNNER_TEMP}")
+        end
+      when 'actions/upload-artifact'
+        with['path'].to_s.lines.map(&:strip).reject(&:empty?).each do |p|
+          rest = p.start_with?(RUNNER_TEMP) ? p[RUNNER_TEMP.size..-1] : p
+          bad = rest.include?('${{') || rest.start_with?('/', '~') || rest.split('/').include?('..')
+          add.call("upload path #{p.inspect}: relative, or under #{RUNNER_TEMP}, without `..`") if bad
+        end
+        add.call('upload-artifact without `path`') if with['path'].to_s.strip.empty?
+      end
+    end
+  end
+  f
+end
+
+def w15_workflow_run_guard(wf)
+  on = wf.data['on']
+  wr = on.is_a?(Hash) ? on['workflow_run'] : nil
+  feeds = wr.is_a?(Hash) ? Array(wr['workflows']) : []
+  return [] unless triggers(wf).include?('workflow_run') && (feeds.include?('Submission') || !wr.is_a?(Hash))
+
+  all = jobs(wf)
+  guarded = all.keys.select { |id| guard_if?(all[id]['if']) }
+  loop do
+    more = all.keys.reject { |id| guarded.include?(id) }.select do |id|
+      needs = Array(all[id]['needs'])
+      !needs.empty? && (needs & guarded).any? && all[id]['if'].to_s !~ /always\(|cancelled\(|failure\(/
+    end
+    break if more.empty?
+
+    guarded.concat(more)
+  end
+  (all.keys - guarded).map do |id|
+    Fail.new('W15', wf.file, id, nil, "job runs without the guard `#{GUARD}`")
+  end
+end
+
+def guard_if?(cond)
+  return false unless cond.is_a?(String)
+  return true if cond == GUARD
+
+  cond.start_with?("#{GUARD} && ") && !cond.include?('||')
+end
+
 RULES = %i[w0_structure w1_pinned_actions w2_no_expressions_in_scripts w3_top_level_permissions
            w4_runner w5_checkout_credentials w6_triggers w7_environment_and_secrets
            w8_untrusted_side w9_untrusted_text w10_checkout_ref w11_permissions
-           w12_continue_on_error w13_head_values_in_env].freeze
+           w12_continue_on_error w13_head_values_in_env w14_action_inputs
+           w15_workflow_run_guard].freeze
 
 def check_file(path)
+  file = File.basename(path)
+  return [Fail.new('W0', file, nil, nil, 'a symlink')] if File.symlink?(path)
+  return [Fail.new('W0', file, nil, nil, 'not a regular file')] unless File.file?(path)
+  return [Fail.new('W0', file, nil, nil, "larger than #{MAX_BYTES} bytes")] if File.size(path) > MAX_BYTES
+
   wf, fails = load(path)
   return fails unless wf
 
   RULES.flat_map do |rule|
     send(rule, wf)
-  rescue StandardError => e # a rule that cannot read the file fails it
-    [Fail.new('W0', wf.file, nil, nil, "#{rule} could not run: #{e.class}: #{e.message}")]
+  rescue Exception => e # rubocop:disable Lint/RescueException -- a rule that cannot read the file fails it
+    [Fail.new('W0', wf.file, nil, nil, "#{rule} could not run: #{e.class}: #{e.message.lines.first.to_s.strip}")]
   end
+rescue Exception => e # rubocop:disable Lint/RescueException -- includes SystemStackError, NoMemoryError
+  [Fail.new('W0', file, nil, nil, "could not be checked: #{e.class}: #{e.message.lines.first.to_s.strip}")]
 end
 
 dir = ARGV.fetch(0)
@@ -567,7 +769,7 @@ self_test() {
     fi
     case "$want" in *' '?*' ') ;; ?*) covered="$covered${want}" ;; esac
   done
-  for rule in W0 W1 W2 W3 W4 W5 W6 W7 W8 W9 W10 W11 W12 W13; do
+  for rule in W0 W1 W2 W3 W4 W5 W6 W7 W8 W9 W10 W11 W12 W13 W14 W15; do
     case "$covered" in *" $rule "*) ;; *) fail "no fixture fires $rule alone" ;; esac
   done
   empty=$(mktemp -d "${TMPDIR:-/tmp}/workflows-test.XXXXXX")

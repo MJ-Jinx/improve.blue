@@ -1,5 +1,5 @@
 # reads secrets.RESULTS_DEPLOY_KEY
-name: T
+name: Submission
 on:
   pull_request_target:
     branches: [main]

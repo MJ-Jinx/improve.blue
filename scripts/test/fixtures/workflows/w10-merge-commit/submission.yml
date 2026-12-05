@@ -1,4 +1,4 @@
-name: T
+name: Submission
 on:
   pull_request_target:
     branches: [main]

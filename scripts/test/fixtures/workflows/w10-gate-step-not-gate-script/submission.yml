@@ -1,0 +1,82 @@
+# Untrusted side: gates and scores a PR that adds one challenges/<slug>/submissions/<id>.patch.
+# pull_request_target runs main's copy of this file; the PR head is fetched as objects, never checked out.
+# No secrets, read-only token. score.json is a claim; Comment records it, Accept decides.
+name: Submission
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: submission-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      slug: ${{ steps.gate.outputs.slug }}
+      base: ${{ steps.gate.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: cap
+        if: github.actor != github.repository_owner
+        run: scripts/ci/daily-cap.sh
+        env:
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          CAP: "10"
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.cap.outputs.capped != 'true'
+        run: scripts/get-cb.sh --github-path
+      - id: gate
+        if: steps.cap.outputs.capped != 'true'
+        run: scripts/ci/other.sh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate
+          path: |
+            gate.json
+            submission/
+          if-no-files-found: error
+  score:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.base }}
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: gate
+          path: gate
+      - run: scripts/ci/score.sh pr "$SLUG" gate/submission
+        env:
+          SLUG: ${{ needs.gate.outputs.slug }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: score
+          path: score.json
+          if-no-files-found: ignore
