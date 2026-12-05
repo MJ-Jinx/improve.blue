@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Scores candidate/program.flat.hex against reference/program.flat.hex: `cb`
+# runs this from the challenge directory with CB_SEED set. The judge binary
+# prints the one JSON object ({"metrics": {...}, ...} or {"error": ...}) and
+# sets the exit code: 0 scored, 1 the candidate failed, 2 the judge or its
+# environment failed ("infra": true).
+# This script prints an object of the same shape when it cannot start it.
+set -euo pipefail
+infra() {
+    printf '{"error": "bench/run: %s", "infra": true}\n' "$1"
+    exit 2
+}
+CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
+[ -f judge/bin/bench ] && [ -x judge/bin/bench ] ||
+    infra "judge/bin/bench is missing or not executable: run ./setup.sh first"
+# With execfail and without -e, a failed exec returns here instead of exiting.
+shopt -s execfail
+set +e
+exec ./judge/bin/bench
+infra "judge/bin/bench could not be started"
