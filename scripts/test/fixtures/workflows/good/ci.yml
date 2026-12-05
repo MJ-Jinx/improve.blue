@@ -1,0 +1,40 @@
+name: CI
+on:
+  pull_request:
+    paths-ignore: ["challenges/*/submissions/**", "challenges/*/results.jsonl"]
+  push:
+    branches: [main]
+    paths-ignore: ["challenges/*/submissions/**", "challenges/*/results.jsonl"]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/test/lint.sh
+  challenges:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/ci/check-challenges.sh
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/get-cb.sh --github-path
+      - run: scripts/dev/rehearse.sh

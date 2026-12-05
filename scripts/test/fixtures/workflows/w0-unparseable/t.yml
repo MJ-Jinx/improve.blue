@@ -1,0 +1,4 @@
+name: T
+on: [push
+jobs:
+  build: {
