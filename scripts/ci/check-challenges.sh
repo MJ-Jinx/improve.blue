@@ -31,8 +31,13 @@ n=0
 for dir in challenges/*/; do
   [ -d "$dir" ] || continue
   slug=$(basename "$dir")
-  valid "$slug" "$RE_SLUG" || die "challenges/: a directory name is not a valid slug"
+  if ! valid "$slug" "$RE_SLUG"; then
+    # The name, quoted, on stderr only: never inside a workflow command.
+    printf 'check-challenges.sh: challenges/%q is not a valid slug (%s)\n' "$slug" "$RE_SLUG" >&2
+    die "challenges/: a directory name is not a valid slug"
+  fi
   judge=challenges/$slug/judge
+  # Every challenge so far has a Rust judge; a kit without one must change this check.
   [ -f "$judge/Cargo.toml" ] || die "$slug: no judge/Cargo.toml"
   echo "=== $slug: judge"
   in_judge rustup toolchain install

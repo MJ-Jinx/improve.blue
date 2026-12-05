@@ -130,16 +130,35 @@ done
 attr=$(git check-attr text -- x.patch)
 if [ "$attr" = 'x.patch: text: unset' ]; then pass '.gitattributes: *.patch -text'; else failed ".gitattributes: got '$attr'"; fi
 
-# 5. cb.pin parses. Exit 4 is a bad pin and 5 a bad call; any other exit (2: the nonexistent
-# release, 3: no binary for this platform) comes after the pin was read and accepted.
-pin_dest=$(mktemp -d "${TMPDIR:-/tmp}/lint-cb.XXXXXXXX")
-rc=0
-CB_DEST=$pin_dest CB_URL_BASE="file://$pin_dest/no-such-release" scripts/get-cb.sh >/dev/null 2>"$pin_dest.err" || rc=$?
-case $rc in
-  4 | 5) failed "cb.pin: $(cat "$pin_dest.err")" ;;
-  *) pass "cb.pin parses (get-cb.sh exit $rc without a download)" ;;
-esac
-rm -rf "$pin_dest" "$pin_dest.err"
+# 5. cb.pin parses. get-cb.sh reads the pin first (exit 4 if bad), then checks the platform and
+# the sha256 tool (exit 3), then downloads (exit 2 if that fails). With an empty CB_DEST and a
+# file:// release that does not exist, an accepted pin can end in only two ways, each with
+# get-cb.sh's own last line: exit 2 "download failed: <that URL>", or exit 3 on a platform it
+# has no binary for (or no glibc / sha256 tool). Anything else (0, 1, 4, 5, 126, 127, a bash
+# error) is a failure; exit 2 from a bash syntax error is told apart by the message.
+pin_check() {
+  local dest rc=0 last
+  if [ ! -f scripts/get-cb.sh ] || [ ! -x scripts/get-cb.sh ]; then
+    failed 'cb.pin: scripts/get-cb.sh is missing or not executable'
+    return
+  fi
+  if ! bash -n scripts/get-cb.sh 2>/dev/null; then
+    failed 'cb.pin: scripts/get-cb.sh has a syntax error'
+    return
+  fi
+  dest=$(mktemp -d "${TMPDIR:-/tmp}/lint-cb.XXXXXXXX")
+  CB_DEST=$dest CB_URL_BASE="file://$dest/no-such-release" scripts/get-cb.sh >/dev/null 2>"$dest.err" || rc=$?
+  last=$(tail -n 1 "$dest.err")
+  case "$rc:$last" in
+    "2:get-cb.sh: download failed: file://$dest/no-such-release/"*)
+      pass "cb.pin parses (get-cb.sh exit 2: the nonexistent release, nothing downloaded)" ;;
+    "3:get-cb.sh: no cb binary for "* | "3:get-cb.sh: no glibc found"* | "3:get-cb.sh: glibc "* | "3:get-cb.sh: no sha256 tool"*)
+      pass "cb.pin parses (get-cb.sh exit 3: $last)" ;;
+    *) failed "cb.pin: get-cb.sh exit $rc, expected 2 or 3 after an accepted pin: $last" ;;
+  esac
+  rm -rf "$dest" "$dest.err"
+}
+pin_check
 
 if [ -n "$FAILED" ]; then
   echo "lint.sh: FAILED:$FAILED" >&2
