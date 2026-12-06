@@ -1,0 +1,694 @@
+Challenge: plutus-slh-dsa
+Builds-on: thenic95-uplc-simd-bitpack
+Model: claude-opus-5-5
+Harness: claude-code
+Summary: WOTS chain hash in 6 CEK steps: one orByteString mask sets hash address and truncates; branch-first Merkle levels
+
+diff --git a/program.flat.hex b/program.flat.hex
+--- a/program.flat.hex
++++ b/program.flat.hex
+@@ -1,52 +1,75 @@
+-0101002229800aba2aba1aba0aab9faab9eab9a9bae0039bae0024888888896600330013370e6e34
+-0092040a50a51400d14a1198009180418049804980498049804800c8c020c024c024c0240066e312
+-0009b87480026e0120019ba54800244b30010018a400113370066e05201e375a6012002660040046
+-014002803a6e0120029b824808266e2a60029469001520005e48cdc54c00528d2002a4000bc9000c
+-dd7004a44444444445300130094808244b3001300a0018a40051337049002198010011804800a020
+-911918049980a180a8009980a180a980b0009980a1ba8002330144c1010000330144c10100003301
+-44c10100004bd7018089baa0029802802a4444664530012229800801c00a002802a4453001003801
+-40050054888ca6002003002a400148002900020022222259800980b002452f5c115980099b880020
+-078cc004016009301200399b800024804266e00cdc1000a41000866e3802000d00544c8cc080dd41
+-9b8633706004601400260140113001006980b002c012003002401866e0400801d01c20389114c004
+-00e0050014014911119192cc006600266e1cdc6806a41c0f54a14a280d2294226644646645300198
+-00cc0052020a41805b0125c62660349015001cc05ccc089301010000330223750004660449810103
+-0033022375000266044981010000330224c10100004bd7024453001008991919180e998141814801
+-99814181480119814181480099814181098131baa004302a302a0013029001302800130233754660
+-2400290044ca60020039800801d2018a4038806a9000400a910100400444444b30010048800c4c8c
+-a600200f302e006980f802c00666e2800e60033001301e301f3370400a900d52080038052e31002a
+-400148063300100f800e6002603c66e08015201aa404100a5c61015403e002808900719191918119
+-9817181780199817181780119817181780099817181798180009981726010100003302e375066e00
+-cdc1003980c2403000897ae0302f001302e001302937540066eb4c0ac011029201a4c05ccc089301
+-01000033022375000466044981010000330224c1010000330224c1010000330224c10100004bd706
+-6002907016d20804d8092e3091119b8f329800800d20028036600200b3301e482002c00a00900980
+-1a014801a002222225980099b870044803a2005132329800803cc07c01a005980099b86005301648
+-04b30013370400c904005d20800b8042e31004807c00501040050071810198159ba80053302b3750
+-002605a605a60526ea8008cdc1801980a24024813801c66e18cde52519800a40554803a002b8c180
+-5240d866e18cde52519800a407148012002b8c1805240246464653001001a4001489004004444b30
+-0133712901e1b8d00189980e2407800319800801cc05c00a66e28004dc919b8a0049800a51a40110
+-025e4900320423371400266e2800cdc919b8a0013371400666e28008044c03803cc0300666002901
+-05202080cae3080d088888ca600330014838022905001401571880352000a402533229800802cc8c
+-8c8c070cc09cc0a000ccc09cc0a0008cc09cc0a0004cc09cc080c094dd5003181498148009814000
+-981380098111baa330110034800a653001001991919800800802112cc00400620071330283029001
+-33002002302a001409d30019800a51a4009337046022004601e90042f254802290032018a4001004
+-a44100400444444b30010048800c4ca600200d302c005980e802400666e28008ca60020039800980
+-e802d2020804ae31375a605800c80088896600266e1c005201e880146600200798008074c8c8c8c8
+-c098cc0c4c0c8010cc0c4c0c800ccc0c4c0c8008cc0c4c0c8004cc0c4c0c8c0cc004cc0c4dd4002a
+-5eb80c0c8004c0c4004c0c0004c0acdd500240090164c080005003205440186464646460446605a6
+-05c0086605a605c0066605a605c0046605a605c0026605a6ea001cc0bcc0bc004c0b8004c0b4004c
+-0b0004c09cdd50012050403066034907004002cc004012900452040402500399191919180d998131
+-8138021981318138019981318138011981318138009981318139814000998131ba800a4bd7018138
+-009813000981280098101baa3300f00148011007191919180c998121812801998121812801198121
+-812800998121ba80083026302600130250013024001301f37546601c00290001111111194c004006
+-00d004801200222225980099b87003008880144cc8966002603e66e18cdc18061809002a40091329
+-800803cc07001b3001009800ccdc5002801201e800a00e3232323230213302c302d0043302c302d0
+-033302c302d0023302c302d0013302c302d302e0013302c375066e0cdd6981318151baa006480112
+-f5c0605a00260580026056002604c6ea800a2653001007980e0036600201300199b8a002005403d0
+-01401c64646464604266058605a00866058605a00666058605a00466058605a00266058605a605c0
+-02660586ea0cdc198111bad3026302a375400c900225eb80c0b4004c0b0004c0ac004c098dd50012
+-04a32323232301f3302a302b0043302a302b0033302a302b0023302a302b0013302a3750603a00e6
+-058605800260560026054002605200260486ea80066002603000748082016b8c204611118039b923
+-371466e2800e60029469030520005e48cdc519b8a9800a51a4005375a6032602c6ea800979233715
+-30014a3480426eb4c064c068c058dd50012f2466e2a600294690014dd6980c980d180d180b1baa00
+-25e48cdc54c00528d20089bad301130163754004bc919b8a9800a51a4011375a6032603460346034
+-6034602c6ea80097929800a51a4011375a6024602c6ea80097920013003003100301
++0101009800a400137149110304000000a41c0f537149110309000000a40414800a6e292201030600
++0000a40094803122222222298009b8a489030800000099bcb4a266e28cdc519bd1005483700ccde8
++a4080904c0199bd1482000520900299b8c00900599b8c48300040166e29221030500000099b8c483
++001801e66f45206000999b8c483800801666e3120a00200599b8c483000801666e31206000599b8c
++482002c01e6e292201030100000099b8c482001801e66e3120a00100599b8c483800401666e3120a
++00300799b8c00500599b8c4810001666f2d2819bd148101201e9b8a489030700000099b8c0050079
++9b8c482000401666e3120e0080079b8a4881030200000099b8c001002a45030000000099b8c48200
++0c01e66e312080020059b8a48903030000004888888888888888888888888888888c8c8c8c8ca600
++2600204f30010259800a400d300148022600290054c004092600290074c00520109800a402530014
++80526002900b4c00520189800a40353001480712222222222222298009118189b923003300237246
++00860046e48c014c008dc9180318011b92300730023724601060046e48c024c008dc9180518011b9
++2300b300200199bcb4a2910101010091111181a1b92393004480424600c66e28cdc5181e9801a402
++200260360053714600a66e28c0f0c0092011301a001181a1b923930044803a4600c66e28cdc5181b
++9801a401e00260500053714600a66e28c0d8c009200f3027001181a1b923930040379180319b8a33
++714604660069006800981a0014dc5180299b8a3022300248034c0cc00460686e48e4c011200a9180
++319b8a3371460746006900580098148014dc5180299b8a303930024802cc0a000460686e48e4c011
++20089180319b8a3371460666006900480098108014dc5180299b8a3032300248024c08000460686e
++48e4c01120069180319b8a33714607e6006900380098168014dc5180299b8a303e30024801cc0b00
++0460686e48e4c0100e24600c66e28cdc5180d1801a400a002604a0053714600a66e28c064c009200
++53024001181a1b9239300403a9180319b8a33714603e6006900180098130014dc5180299b8a301e3
++0024800cc09400460686e48c014cdc518151801240032600807f3371400660680033371460680020
++0699bcb4a29101130fffff0fffff0fffff0fffff0fffff0fffff0f009118189b9230033002372460
++0860046e48c014c008dc9180318011b92300730023724601060046e48c024c008dc9180518011b92
++300b30023724601860046e48c034c008dc918071801000cccdc601d2402005691111119111191949
++9b87371a00490205b266e1cdc68008225a6464653001300e333718901c021000cccde5a514890200
++3f00333718901424020003371466e2800c0ea666f3128a4513000000200000400000600000800000
++a00000c000300c337a40029003cccde625148913100000300000500000700000900000b00000d000
++300c33371808808e00291111191919b8f9800994c004dc518008174dc51800a441030a0000009b8a
++30014881030b0000009b8a30014881030c00000048888c8c12cdc919b8a300830553371401a02e65
++300100182bcc0e404900111119499b880034809200333714003300100499b800034801a609800480
++206466e28cc014c004038008cc014c004034c104008cdc6001029114c004de78014de90014c0e400
++52223230503724726008900b48c020cdc519b8a30044805c004c13000e6e28c01ccdc51801a402e6
++09600430503724726008900a48c024cdc519b8a300448054004c12800e6e28c020cdc51801a402a6
++09200430503724601266e28c00d2013930044804a66e28004c12800a66e28c128008005300100a80
++1cc13cdc9180499b8a005304f004801400501e06e28c008c0a8cdc5003816c0060a1002803c01a66
++6e3120e02d04e00b4004606c018444444465266e2001813e00332329800801c0260053714601c66e
++2c008006603c606e00b00198228022012337a4008900899b800060524c004dc5180219b8a0333371
++4006067371c607466e2801ccde9003a400f30320019820000ccdc5003803a4444530013714601291
++01080200000000000000009bcf00898281b92337146012608c66e28020070cdc519b8a3371466e2a
++600260080af3714600a9110500000000000098280032036337153001300405b9b8a3005489050100
++000000009820803203633715300130044808a6e28c01522105020000000000982000320369800980
++202b4dc51802a44105030000000000982400320363371466e2a6002600890124dc51802a45050400
++00000000981e00320369800980202a4dc51802a44105050000000000982200320363371530013004
++4809a6e28c0152210506000000000098278032036980098022400d3714600a910105070000000000
++982180320363371466e2a6002600890144dc51802a4505080000000000981b003203633715300130
++04480226e28c015221050900000000009825003203698009802240553714600a9101050a00000000
++00982480320363371466e2a6002600890054dc51802a45050b000000000098258032036980098022
++40593714600a9101050c00000000009828001a03633715300130040539b8a3005489050d00000000
++009820801a0363371530013004480ba6e28c015221050e00000000009820001a036980098022401d
++3714600a9101050f00000000009824001a0363371466e2a6002600890184dc51802a450510000000
++0000981e001a0363371466e2a6002600890084dc51802a45051100000000009822001a0363371530
++013004480ca6e28c015221051200000000009827801a03698009802240253714600a910105130000
++0000009821801a0363371466e2a60026008901a4dc51802a4505140000000000981b001a03698009
++802240293714600a9101051500000000009825001a0363371530013004480da6e28c015221051600
++000000009824801a036980098022402d3714600a9101051700000000009825801a0363371466e2a6
++0026008901c4dc51802a4505180000000000982800120363371466e2a60026008900c4dc51802a45
++051900000000009820801203698009802240753714600a9101051a00000000009820001203633715
++300130044806a6e28c015221051b00000000009824001203698009802240793714600a9101051c00
++00000000981e00120363371466e2a60026008900e4dc51802a45051d000000000098220012036337
++1530013004480fa6e28c015221051e000000000098278012036980098022403d3714600a9101051f
++00000000009821801203632337153001337080029040024dc51803244105200000000000981b801a
++0383371530013370a66e100041601626e28c019221052100000000009825801a038980099b850010
++589b8a30064881052200000000009825001a03833702906003991bd430523371400200266e280040
++066f48022607600c80f86e28c00ccdc58270020dc919b8a3371400200466e28dc919b8a337140026
++6e2801122102000000375c00c66e2c120094c0f0008c0ec008375c0046eb800ca4006446600a0046
++e48c058c008dc9180b98011b92300200191198028011b92301630023724602e60040032233005002
++3724602c600400300391198048011b92301330023724602860040032233009002372460266004003
++00791181c1b92300a30023724601660046e48c030c008dc9180698011b92300e30023724601e6004
++6e48c040c008dc918089801000c88c0e0dc9180518011b92300b30023724601860046e48c034c008
++dc9180718011b92300f30023724602060040032230383724601460046e48c02cc008dc9180618011
++b92300d30023724601c60046e48c03cc0080064460706e48c028c008dc9180598011b92300c30023
++724601a60046e48c038c0080064460706e48c028c008dc9180598011b92300c30023724601a60040
++032230383724601460046e48c02cc008dc918061801000c88c0e0dc9180518011b92300b30020019
++1181c1b92300a3002001910008230033002337160020086e2800cde6250301d019337a2905500813
++81
+diff --git a/src/gen_uplc.py b/src/gen_uplc.py
+new file mode 100644
+--- /dev/null
++++ b/src/gen_uplc.py
+@@ -0,0 +1,552 @@
++#!/usr/bin/env python3
++r"""
++Generates an optimized Plutus V3 (UPLC 1.1.0, PV11) verifier for SLH-DSA-SHA2-128s
++(FIPS 205, pure mode, empty context: M' = 0x00 || 0x00 || msg).
++
++Builds on thenic95-uplc-simd-bitpack (case-dispatched WOTS+ chains, SIMD nibbles/checksum,
++shared climb9, advancing slices, constr/case argument passing). Changes in this version:
++
++  1. WOTS+ chain hash in 6 CEK steps instead of 8. Each chain gets an 86-byte prefix
++     P_i || 0^4 (chain address i, empty hash-address slot). A step appends that prefix to
++     the FULL 32-byte digest, then one `orByteString False M_j`, with the 102-byte mask
++     M_j = 0^85 || j || 0^16, writes hash address j AND truncates to exactly 102 bytes
++     (the no-padding mode keeps the leading min-length bytes). This replaces
++     `sliceByteString 0 16` + `appendByteString (0^3 || j)`. The same mask accepts the
++     16-byte signature chunk (exact 102 bytes), so the split helpers wt{m} take either a
++     chunk or a digest. Step j = 0 needs no mask. Only the chain's last hash is truncated.
++  2. The 14 masks are built once by a helper (mko) from shared Z85/Z16/orF/z85a.
++  3. Merkle levels branch on the bit first: `[(case bit F0 F1) node]`, where F1 (node is the
++     right child) is a partially applied appendByteString of P||HW||AJ, so the node needs
++     no let-binding (climb9 levels 1..8 and FORS levels 10..11).
++  4. The XMSS layer body is inlined into the hypertree loop (its only call site).
++  5. Checksum: top digit is `quotientInteger cs 256`; cs/16 is inlined.
++  6. WOTS split points re-tuned to {3, 6} for the cheaper steps.
++
++The knobs (SPLITS, F1LEVELS, UPF1 environment variables) default to the scored program.
++
++Usage:
++  python3 -B gen_uplc.py <out.uplc>
++Then compile with:
++  challenges/plutus-slh-dsa/judge/bin/uplc-judge import <out.uplc> --out work/plutus-slh-dsa/program.flat.hex
++"""
++
++import sys
++import os
++
++# --- Minimal UPLC 1.1.0 AST helpers ---
++
++def lam(name: str, body: str) -> str:
++    return f"(lam {name} {body})"
++
++def lams(names, body: str) -> str:
++    for n in reversed(names):
++        body = lam(n, body)
++    return body
++
++def app(f: str, *args: str) -> str:
++    res = f
++    for a in args:
++        res = f"[{res} {a}]"
++    return res
++
++def ccall(f: str, *args: str) -> str:
++    """Multi-argument application via Constr+Case: saves (k - 2) Apply CEK steps for k >= 3."""
++    return f"(case (constr 0 {' '.join(args)}) {f})"
++
++def let(name: str, val: str, body: str) -> str:
++    return app(lam(name, body), val)
++
++def lets(bindings, body: str) -> str:
++    for name, val in reversed(bindings):
++        body = let(name, val, body)
++    return body
++
++def par_lets(bindings, body: str, min_n: int = 4) -> str:
++    """Independent bindings fused into one Constr+Case when len >= min_n."""
++    if len(bindings) >= min_n:
++        names = [n for n, _ in bindings]
++        vals = [v for _, v in bindings]
++        return f"(case (constr 0 {' '.join(vals)}) {lams(names, body)})"
++    return lets(bindings, body)
++
++def con_int(n: int) -> str:
++    return f"(con integer {n})"
++
++def con_bs(hex_str: str) -> str:
++    return f"(con bytestring #{hex_str})"
++
++def con_bool(b: bool) -> str:
++    return f"(con bool {'True' if b else 'False'})"
++
++def bi(name: str) -> str:
++    return f"(builtin {name})"
++
++def case(scrut: str, *branches: str) -> str:
++    return f"(case {scrut} {' '.join(branches)})"
++
++def cat(a: str, b: str) -> str:
++    return app(bi("appendByteString"), a, b)
++
++def sha2(x: str) -> str:
++    return app(bi("sha2_256"), x)
++
++def thash16(cat_prefix: str, payload: str) -> str:
++    """Trunc_16(SHA-256(prefix || payload)) using pre-applied s16 and cat_prefix."""
++    return app("s16", sha2(app(cat_prefix, payload)))
++
++def sl_var(k: int) -> str:
++    return "s16" if k == 0 else f"sl{k}"
++
++
++# --- Flat bit-alignment & Catalan concatenation schedule (zero execution overhead) ---
++
++SHARED_INTS = (0, 1, 2, 6, 16, 7856)
++import os
++WOTS_SPLITS = tuple(int(x) for x in os.environ.get("SPLITS", "3,6").split(",") if x)
++CLIMB_ORDER = ("cP", "rb", "cn0", "sh", "au")
++HTL_ORDER = ("nd", "self", "L", "cpL", "lf", "tr", "xs")
++
++# Optimal Catalan binary concatenation tree over msg_chains[0..31] + csum_chains (index 32),
++# jointly minimizing Flat bytestring alignment padding and appendByteString memory across 7 layers.
++WOTS_CAT_TREE = (
++    (
++        ((0, (1, (2, 3))), ((4, 5), (6, 7))),
++        ((8, (9, 10)), ((11, 12), (13, (14, 15)))),
++    ),
++    (
++        (16, ((17, (18, 19)), ((20, 21), (22, 23)))),
++        ((24, ((25, 26), (27, 28))), ((29, (30, 31)), 32)),
++    ),
++)
++
++# Dependency-respecting stage placement & ordering for top-level par_lets (minimizes Flat byte-align padding)
++B1_ORDER = (
++    "c0", "h4", "c7856", "h9", "c16", "c1", "h6", "c2", "c6",
++)
++B2_ORDER = (
++    "h8", "mCS", "s16", "sl6", "h5", "s416", "z48", "sl11",
++    "sl9", "sl10", "sl3", "s704", "h1", "sSw2", "sl5", "sl7", "s208",
++    "sl1", "sl2", "m0f", "h7", "sFau", "sl4", "sAu", "h2", "sLf",
++    "z3", "sSw1", "sl8", "h3",
++)
++B3_ORDER = ("wt6", "m1ff", "climb9", "wt8", "fAnd", "wt3", "z8")
++O_ORDER = tuple(f"o{j}" for j in range(1, 15))
++VPAR_ORDER = ("lf0", "tr0", "cSd", "evW", "odW")
++CPF_ORDER = ("cPf0", "cPf10", "cPf11", "cPf12")
++
++
++def build_wots_chain_steps(catP: str, start: int, end_excl: int, init_expr: str) -> str:
++    """Hashes j = start .. end_excl-1 on z (16-byte x or 32-byte digest):
++    D_j = sha2(o_j(catP(z))) where catP prepends the 86-byte P_i||0^4 and o_j = orByteString False
++    (0^85||j||0^16) both writes hash address j and truncates to 102 bytes. Returns the untruncated digest."""
++    cur = init_expr
++    for j in range(start, end_excl):
++        inner = app(catP, cur)
++        cur = sha2(inner if j == 0 else app(f"o{j}", inner))
++    return cur
++
++
++def build_wots_chain(splits=WOTS_SPLITS):
++    """
++    Build curried WOTS+ chain dispatcher: wch = \\d. case d f0 f1 ... f15.
++    Split points m in `splits` define wt{m} = \\cP x. <steps m..14 x>, and branch m
++    is `wt{m}` directly (zero extra CEK steps at d == m).
++    """
++    splits = tuple(sorted(splits))
++    w_helpers = {
++        f"wt{m}": lams(["cP", "x"], app("s16", build_wots_chain_steps("cP", m, 15, "x")))
++        for m in reversed(splits)
++    }
++    branches = []
++    for d in range(16):
++        if d == 15:
++            branches.append(lams(["cP", "x"], "x"))
++        elif d in splits:
++            branches.append(f"wt{d}")
++        else:
++            target = next((m for m in splits if d < m), None)
++            if target is None:
++                branches.append(lams(["cP", "x"], app("s16", build_wots_chain_steps("cP", d, 15, "x"))))
++            else:
++                mid_val = build_wots_chain_steps("cP", d, target, "x")
++                branches.append(lams(["cP", "x"], app(f"wt{target}", "cP", mid_val)))
++    wch = lam("d", case("d", *branches))
++    return w_helpers, wch
++
++
++def build_climb9(ic) -> str:
++    """
++    Shared 9-level Merkle tree climb for BOTH FORS (levels 1..9) and XMSS (all 9 levels).
++    Note: for XMSS, lf is 9 bits (0..511), so `shiftByteString lf -9` == 0x0000, matching ADRS.
++    """
++    import os
++    F1LEVELS = set(int(x) for x in os.environ.get("F1LEVELS", "1,2,3,4,5,6,7,8").split(",") if x != "")
++    def step(j: int, node_var: str) -> str:
++        aj = app(sl_var(j), "au")
++        hw = app(f"h{j+1}", app("sh", ic(-(j + 1))))
++        if j in F1LEVELS:
++            f0 = lam("n", app("cP", cat(cat(hw, "n"), aj)))
++            f1 = app(bi("appendByteString"), app("cP", cat(hw, aj)))
++            step_hash = app("s16", sha2(app(case(app("rb", ic(j)), f0, f1), node_var)))
++        else:
++            children = case(app("rb", ic(j)), cat(node_var, aj), cat(aj, node_var))
++            step_hash = thash16("cP", cat(hw, children))
++        if j == 8:
++            return step_hash
++        if (j + 1) in F1LEVELS:
++            return step(j + 1, step_hash)
++        nnode = f"cn{j+1}"
++        return let(nnode, step_hash, step(j + 1, nnode))
++
++    return lams(list(CLIMB_ORDER), step(0, "cn0"))
++
++
++def call_climb9(arg_map) -> str:
++    return ccall("climb9", *[arg_map[k] for k in CLIMB_ORDER])
++
++
++def apply_cat_tree(items, tree) -> str:
++    if isinstance(tree, int):
++        return items[tree]
++    return cat(apply_cat_tree(items, tree[0]), apply_cat_tree(items, tree[1]))
++
++
++def build_xmss_layer(ic) -> str:
++    """xmss(cpL, lf, xs, m) -> 16-byte XMSS root for one hypertree layer."""
++    def sw_c_sl(i: int):
++        if i < 12:
++            return "xs", sl_var(i)
++        elif i < 24:
++            return "sw1", sl_var(i - 12)
++        else:
++            return "sw2", sl_var(i - 24)
++
++    def chain_call(i: int, digit_expr: str) -> str:
++        chunk, sl = sw_c_sl(i)
++        catP = app(bi("appendByteString"), app("cP81", con_bs(f"{i:02x}00000000")))
++        return ccall("wch", digit_expr, catP, app(sl, chunk))
++
++    # Single 32-byte masked buffer `m || (m >> 4)`: bytes 0..15 = low nibbles, 16..31 = high nibbles
++    msg_chains = []
++    for k in range(16):
++        msg_chains.append(chain_call(2 * k, app("ix", ic(k + 16))))
++        msg_chains.append(chain_call(2 * k + 1, app("ix", ic(k))))
++
++    # Single-andByteString + single-countSetBits 128-byte SIMD WOTS+ checksum:
++    # sum_nibs = pop((m^8) & (0xee^16 || 0xcc^32 || 0x88^64 || 0xff^16))
++    sum_nibs = let(
++        "m4",
++        cat("m2", "m2"),
++        app(bi("countSetBits"), app("mCS", cat("m4", "m4"))),
++    )
++    csum_expr = app(bi("subtractInteger"), con_int(480), sum_nibs)
++    ch32 = chain_call(32, app(bi("quotientInteger"), "cs", con_int(256)))
++    ch33 = chain_call(33, app(bi("remainderInteger"), app(bi("quotientInteger"), "cs", ic(16)), ic(16)))
++    ch34 = chain_call(34, app(bi("remainderInteger"), "cs", ic(16)))
++    csum_chains = let("cs", csum_expr, cat(ch32, cat(ch33, ch34)))
++
++    tmp_560 = apply_cat_tree(msg_chains + [csum_chains], WOTS_CAT_TREE)
++    wots_pk_expr = app("s16", sha2(cat(app("cpL", app("h1", cat("lf", "z8"))), tmp_560)))
++
++    root_expr = call_climb9({
++        "cP": app(bi("appendByteString"), app("cpL", con_bs("0200000000000000"))),
++        "rb": app(bi("readBit"), "lf"),
++        "sh": app(bi("shiftByteString"), "lf"),
++        "au": app("sAu", "xs"),
++        "cn0": wots_pk_expr,
++    })
++
++    pair_m = cat("nd", app(bi("shiftByteString"), "nd", ic(-4)))
++    body = par_lets(
++        [
++            ("cP81", app(bi("appendByteString"), app("cpL", cat("z3", cat("lf", "z3"))))),
++            ("ix", app(bi("indexByteString"), app("m0f", pair_m))),
++            ("sw1", app("sSw1", "xs")),
++            ("sw2", app("sSw2", "xs")),
++            ("m2", cat("nd", "nd")),
++        ],
++        root_expr,
++        min_n=3,
++    )
++    return body  # inlined into the hypertree loop (params cpL, lf, xs, nd)
++
++
++def build_fors_tree(ic) -> str:
++    """
++    Defined inside fors_pk_expr where cPfb, cPf0, cPf10..cPf12 are in scope.
++    ftree(w0, tr) -> 16-byte FORS tree root (`tr` starts at tree's 208-byte slice).
++    At level 12 (j == 11), `w0 >> 12` is `0x00 || ti`, eliminating explicit tree index tracking.
++    """
++    UPF1 = set(int(x) for x in os.environ.get("UPF1", "10,11").split(",") if x)
++    def upper_step(j: int, node_var: str) -> str:
++        aj = app(sl_var(j), "au")
++        hw = app("sh", ic(-(j + 1)))
++        cPx = f"cPf{j+1}"
++        if j in UPF1:
++            f0 = lam("n", app(cPx, cat(cat(hw, "n"), aj)))
++            f1 = app(bi("appendByteString"), app(cPx, cat(hw, aj)))
++            step_hash = app("s16", sha2(app(case(app("rb", ic(j)), f0, f1), node_var)))
++        else:
++            children = case(app("rb", ic(j)), cat(node_var, aj), cat(aj, node_var))
++            step_hash = thash16(cPx, cat(hw, children))
++        if j == 11:
++            return step_hash
++        if (j + 1) in UPF1:
++            return upper_step(j + 1, step_hash)
++        nnode = f"fn{j+1}"
++        return let(nnode, step_hash, upper_step(j + 1, nnode))
++
++    fn9_expr = call_climb9({
++        "cP": "cPfb",
++        "rb": "rb",
++        "sh": "sh",
++        "au": "au",
++        "cn0": thash16("cPf0", cat("w0", app("s16", "tr"))),
++    })
++    body = par_lets(
++        [
++            ("rb", app(bi("readBit"), "w0")),
++            ("sh", app(bi("shiftByteString"), "w0")),
++            ("au", app("sFau", "tr")),
++        ],
++        let("fn9", fn9_expr, upper_step(9, "fn9")),
++        min_n=3,
++    )
++    return lams(["w0", "tr"], body)
++
++
++def build_program(splits=WOTS_SPLITS, shared_ints=SHARED_INTS) -> str:
++    shared_set = set(shared_ints)
++
++    def ic(n: int) -> str:
++        if n in shared_set:
++            return f"c{'m' if n < 0 else ''}{abs(n)}"
++        return con_int(n)
++
++    bf = con_bool(False)
++    bt = con_bool(True)
++    cLen = ic(7856)
++    w_helpers, wch = build_wots_chain(splits=splits)
++
++    # 19-byte masks using pad=True (right-padded with 0xff for AND, 0x00 for OR)
++    fors_and_hex = "0fffff" * 6 + "0f"
++    even_or_hex = "".join(f"{2*g:x}00000" for g in range(6)) + "c0"
++    odd_or_hex = "".join(f"{2*g+1:x}00000" for g in range(6)) + "d0"
++
++    all_defs = {f"c{'m' if n < 0 else ''}{abs(n)}": con_int(n) for n in shared_ints}
++    all_defs["z3"] = con_bs("000000")
++    all_defs["z48"] = app(bi("replicateByte"), ic(48), ic(0))
++    all_defs["s16"] = app(bi("sliceByteString"), ic(0), ic(16))
++    all_defs["m0f"] = app(bi("andByteString"), bf, app(bi("replicateByte"), ic(32), ic(15)))
++    all_defs["mCS"] = app(
++        bi("andByteString"),
++        bt,
++        cat(
++            cat(app(bi("replicateByte"), ic(16), con_int(0xee)), app(bi("replicateByte"), ic(32), con_int(0xcc))),
++            app(bi("replicateByte"), ic(64), con_int(0x88)),
++        ),
++    )
++    for k in range(1, 12):
++        all_defs[f"sl{k}"] = app(bi("sliceByteString"), ic(16 * k), ic(16))
++    all_defs["sSw1"] = app(bi("sliceByteString"), ic(192), cLen)
++    all_defs["sSw2"] = app(bi("sliceByteString"), con_int(384), cLen)
++    all_defs["sAu"] = app(bi("sliceByteString"), con_int(560), cLen)
++    all_defs["sFau"] = app(bi("sliceByteString"), ic(16), cLen)
++    all_defs["sLf"] = app(bi("sliceByteString"), ic(6), ic(2))
++    all_defs["s208"] = app(bi("sliceByteString"), con_int(208), cLen)
++    all_defs["s416"] = app(bi("sliceByteString"), con_int(416), cLen)
++    all_defs["s704"] = app(bi("sliceByteString"), con_int(704), cLen)
++    for j in range(1, 15):
++        all_defs[f"o{j}"] = app("mko", ic(j))
++    for h in range(1, 10):
++        all_defs[f"h{h}"] = app(bi("appendByteString"), con_bs(f"{h:02x}0000"))
++    all_defs["m1ff"] = app(bi("andByteString"), bt, con_bs("01"))
++    all_defs["fAnd"] = app(bi("andByteString"), bt, con_bs(fors_and_hex))
++    all_defs["z8"] = app(bi("sliceByteString"), ic(0), ic(8), "z48")
++    all_defs.update(w_helpers)
++    all_defs["climb9"] = build_climb9(ic)
++
++    b1 = [(k, all_defs[k]) for k in B1_ORDER]
++    b2 = [(k, all_defs[k]) for k in B2_ORDER]
++    _b3 = [k for k in B3_ORDER if not k.startswith("wt") or k in w_helpers] + [k for k in w_helpers if k not in B3_ORDER]
++    b3 = [(k, all_defs[k]) for k in _b3]
++
++    # FORS: 7-iteration pair loop with advancing signature slice `fs` and shared `sb = slice boff 2`
++    pair_roots = let(
++        "sb",
++        app(bi("sliceByteString"), "boff", ic(2)),
++        cat(
++            app("ftree", app("sb", "evW"), "fs"),
++            app("ftree", app("sb", "odW"), app("s208", "fs")),
++        ),
++    )
++    fors_loop_fn = lams(
++        ["self", "boff", "fs"],
++        let(
++            "pr",
++            pair_roots,
++            case(
++                app(bi("lessThanInteger"), "boff", ic(18)),
++                "pr",
++                cat(
++                    "pr",
++                    ccall("self", "self", app(bi("addInteger"), "boff", ic(3)), app("s416", "fs")),
++                ),
++            ),
++        ),
++    )
++    fors_call = let("fl", fors_loop_fn, ccall("fl", "fl", ic(0), app("sFau", "sig")))
++
++    cpf_defs = {
++        "cPf0": app(bi("appendByteString"), app("cPfb", "z3")),
++        "cPf10": app(bi("appendByteString"), app("cPfb", con_bs("0a0000"))),
++        "cPf11": app(bi("appendByteString"), app("cPfb", con_bs("0b0000"))),
++        "cPf12": app(bi("appendByteString"), app("cPfb", con_bs("0c0000"))),
++    }
++    cpf_list = [(k, cpf_defs[k]) for k in CPF_ORDER]
++
++    fors_pk_expr = let(
++        "cPfb",
++        app(bi("appendByteString"), app("cpL0", app("h3", cat("lf0", "z3")))),
++        par_lets(
++            cpf_list,
++            let(
++                "ftree",
++                build_fors_tree(ic),
++                app("s16", sha2(cat(app("cpL0", app("h4", cat("lf0", "z8"))), fors_call))),
++            ),
++            min_n=4,
++        ),
++    )
++
++    # Unified 7-layer Hypertree loop (L = 0..6) with advancing signature slice `xs`
++    def call_htl(fn: str, amap) -> str:
++        return ccall(fn, *[amap[k] for k in HTL_ORDER])
++
++    ht_loop_fn = lams(
++        list(HTL_ORDER),
++        let(
++            "ndN",
++            build_xmss_layer(ic),
++            case(
++                app(bi("lessThanInteger"), "L", ic(6)),
++                "ndN",
++                lets(
++                    [
++                        ("LN", app(bi("addInteger"), "L", ic(1))),
++                        ("trN", app(bi("shiftByteString"), "tr", ic(-9))),
++                    ],
++                    call_htl(
++                        "self",
++                        {
++                            "self": "self",
++                            "L": "LN",
++                            "cpL": app(bi("appendByteString"), app("cSd", app(bi("consByteString"), "LN", "trN"))),
++                            "lf": app("m1ff", app("sLf", "tr")),
++                            "tr": "trN",
++                            "xs": app("s704", "xs"),
++                            "nd": "ndN",
++                        },
++                    ),
++                ),
++            ),
++        ),
++    )
++
++    vpar_defs = {
++        "tr0": app(bi("andByteString"), bt, con_bs("003f"), app(bi("sliceByteString"), con_int(20), ic(8), "dg")),
++        "lf0": app("m1ff", app(bi("sliceByteString"), con_int(28), ic(2), "dg")),
++        "cSd": app(bi("appendByteString"), cat("pkS", "z48")),
++        "evW": app(bi("orByteString"), bt, con_bs(even_or_hex), app("fAnd", app(bi("shiftByteString"), "dg", ic(-4)))),
++        "odW": app(bi("orByteString"), bt, con_bs(odd_or_hex), app("fAnd", app(bi("sliceByteString"), ic(1), cLen, "dg"))),
++    }
++    v_par = [(k, vpar_defs[k]) for k in VPAR_ORDER]
++
++    ht_init = call_htl(
++        "htl",
++        {
++            "self": "htl",
++            "L": ic(0),
++            "cpL": "cpL0",
++            "lf": "lf0",
++            "tr": "tr0",
++            "xs": app(bi("sliceByteString"), con_int(2928), cLen, "sig"),
++            "nd": fors_pk_expr,
++        },
++    )
++
++    z4_expr = app(bi("consByteString"), ic(0), "z3")
++    verify_body = lets(
++        [
++            ("pkS", app("s16", "pk")),
++            ("R", app("s16", "sig")),
++            (
++                "dg",
++                sha2(
++                    cat(
++                        cat("R", "pkS"),
++                        cat(
++                            sha2(cat(cat("R", cat("pk", con_bs("0000"))), app(bi("unBData"), "msgD"))),
++                            z4_expr,
++                        ),
++                    )
++                ),
++            ),
++        ],
++        par_lets(
++            v_par,
++            lets(
++                [
++                    ("cpL0", app(bi("appendByteString"), app("cSd", app(bi("consByteString"), ic(0), "tr0")))),
++                    ("htl", ht_loop_fn),
++                ],
++                app(bi("equalsByteString"), ht_init, app("sl1", "pk")),
++            ),
++            min_n=4,
++        ),
++    )
++
++    checked_body = lets(
++        [
++            ("pk", app(bi("unBData"), "pkD")),
++            ("sig", app(bi("unBData"), "sigD")),
++        ],
++        case(
++            app(bi("equalsInteger"), app(bi("lengthOfByteString"), "pk"), ic(32)),
++            "(error)",
++            case(
++                app(bi("equalsInteger"), app(bi("lengthOfByteString"), "sig"), cLen),
++                "(error)",
++                verify_body,
++            ),
++        ),
++    )
++
++    prog_body = par_lets(
++        b1,
++        par_lets(
++            b2,
++            lets([
++                ("Z85", app(bi("replicateByte"), con_int(85), ic(0))),
++                ("Z16", app("s16", "z48")),
++                ("orF", app(bi("orByteString"), con_bool(False))),
++                ("z85a", app(bi("appendByteString"), "Z85")),
++                ("mko", lam("j", app("orF", app("z85a", app(bi("consByteString"), "j", "Z16"))))),
++            ], par_lets([(k, all_defs[k]) for k in O_ORDER], par_lets(
++                b3,
++                let("wch", wch, lams(["pkD", "msgD", "sigD"], checked_body)),
++                min_n=4,
++            ))),
++            min_n=4,
++        ),
++        min_n=4,
++    )
++    return f"(program 1.1.0 {prog_body})\n"
++
++
++if __name__ == "__main__":
++    out_path = sys.argv[1] if len(sys.argv) > 1 else "slh.uplc"
++    prog = build_program()
++    with open(out_path, "w", encoding="utf-8") as f:
++        f.write(prog)
++    print(f"Wrote {out_path} ({len(prog)} chars)")
