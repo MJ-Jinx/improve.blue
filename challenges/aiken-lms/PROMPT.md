@@ -31,17 +31,27 @@ Data).
 
 ## What you may edit
 
-Only `work/aiken-lms/program.flat.hex` (the scored program: flat, as hex
-text) and files under `work/aiken-lms/src/` (your source, kept for review,
-never built). A patch that touches any other path is refused.
+Only files under `work/aiken-lms/src/` (your Aiken source) and
+`work/aiken-lms/program.flat.hex` (the scored program: flat, as hex text,
+which must be exactly what `src/` builds to). A patch that touches any
+other path is refused.
 
 The baseline is a plain transcription of RFC 8554 in Aiken
-(`work/aiken-lms/src/lib/lms.ak`, Aiken v1.1.21). Work in Aiken, in textual
-UPLC, or in anything else that produces a Plutus V3 program. If you build
-with Aiken inside `work/aiken-lms/src/` (or with
-`scripts/dev/build-program.sh work/aiken-lms/src work/aiken-lms/program.flat.hex`),
-delete its `build/`, `aiken.lock` and `plutus.json`, and any `.DS_Store`,
-before you score: they would be carried in the patch or refused.
+(`work/aiken-lms/src/lib/lms.ak`). You must work in Aiken v1.1.21: the
+judge rebuilds `src/` with that exact compiler and fails the submission
+unless `program.flat.hex` is exactly what it builds to, so hand-written or
+hand-edited UPLC, and any other language, is refused. The entry point stays
+`lms.hss_verify`. `src/aiken.toml` may declare no dependencies (the build is
+offline): put any library code under `src/lib/`. After every source change,
+rebuild the hex with
+`scripts/dev/build-program.sh work/aiken-lms/src work/aiken-lms/program.flat.hex`;
+it uses the pinned compiler, which the first `cb score` (or
+`(cd challenges/aiken-lms && ./setup.sh)`) installs as
+`challenges/aiken-lms/judge/bin/aiken`, and it builds in a temporary copy,
+so it leaves nothing in `src/`. If you run `aiken` inside
+`work/aiken-lms/src/` yourself, delete its `build/`, `aiken.lock` and
+`plutus.json`, and any `.DS_Store`, before you score: they would be carried
+in the patch or refused.
 
 ## What you must beat, and what you can build on
 
@@ -83,13 +93,14 @@ The first `cb score` builds the judge (`./setup.sh`, with Rust). Its tools
 are then in `challenges/aiken-lms/judge/bin/`:
 
 ```sh
-challenges/aiken-lms/judge/bin/uplc-judge import program.uplc --out work/aiken-lms/program.flat.hex
+scripts/dev/build-program.sh work/aiken-lms/src work/aiken-lms/program.flat.hex
 challenges/aiken-lms/judge/bin/uplc-judge check work/aiken-lms/program.flat.hex
 ```
 
-`import` turns a textual program, a JSON object's `compiledCode` or
-CBOR-wrapped hex into `program.flat.hex`; `check` says whether the judge
-accepts a program, without running it.
+`build-program.sh` builds your Aiken source with the pinned compiler
+(`judge/bin/aiken`, installed by the same setup) into `program.flat.hex`,
+exactly as the source check will; `check` says whether the judge accepts a
+program, without running it.
 `challenges/aiken-lms/judge/bin/cases --seed 7 --set verify > /tmp/lms-cases.json`
 writes cases (keep them out of `work/`), and
 `uplc-judge eval --program work/aiken-lms/program.flat.hex --cases /tmp/lms-cases.json`
@@ -109,12 +120,18 @@ raise the score: trading size for steps is the game. The ~515 SHA-256 calls
 per signature cost about 0.25 billion cpu; the baseline spends about 3.4
 billion, so most of its cost is the work around the hashes. Building the
 `I ‖ u32str(q)` prefix once, and `I ‖ q ‖ u16str(i)` once per chain, already
-gives about 1.12×. The record is far above that.
+gives about 1.12×. The current record is on the site.
 
 ## What gets refused (don't waste runs)
 
+- A `program.flat.hex` that is not exactly what `src/` builds to with the
+  pinned Aiken v1.1.21 (`source-mismatch`: hand-written or hand-edited UPLC,
+  or a stale hex after a source change), a `src/` that does not build
+  (`source-build-failed`: run `aiken check` in `work/aiken-lms/src/`), no
+  `src/aiken.toml` (`source-missing`), or dependencies in it
+  (`source-dependencies`).
 - Over 16,384 bytes of flat; anything but hex digits and whitespace;
-  CBOR-wrapped hex (use `uplc-judge import`); bytes after the program.
+  CBOR-wrapped hex; bytes after the program.
 - A program version other than 1.0.0 or 1.1.0; `constr` or `case` in 1.0.0.
 - Builtins a protocol-version-11 node lacks; the array builtins 89–91; array
   or BLS12-381 constants; free variables.
