@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# A throwaway repository for scripts/test/web-parity.sh: this repository's challenges as they are
-# at HEAD, changed to reach inputs the real data never does.
+# A throwaway repository for scripts/test/web-parity.sh and web/test/golden.test.ts and
+# shape.test.ts: this repository's challenges as they are at a commit, changed to reach inputs
+# the real data never does.
 #
 #   scripts/dev/web-fixture.sh [--from <commit>] <repo|hostile|edge|private> <dir>
 #
-# <dir> must not exist or be empty. The fixture starts from `git archive <commit>` (challenges/,
-# site.toml and candidates/ when there is one; HEAD unless --from names another, as
-# web/test/golden.test.ts does so its goldens do not move with main), is changed, then committed in a new git
-# repository at <dir>, so `cb feed`'s `git hash-object` checks run on it as on the real one.
+# <dir> must not exist or be empty. <commit> is HEAD unless --from names another, as
+# web/test/golden.test.ts does so its goldens do not move with main. Every input is read from
+# that commit, never the working tree: `git archive` of challenges/, site.toml and candidates/
+# (when there is one), and `git show` of .gitattributes and scripts/dev/hostile-cases.tsv.
+# The fixture is changed, then committed in a new git repository at <dir>, so `cb feed`'s
+# `git hash-object` checks run on it as on the real one.
 #
 #   hostile  every needle of scripts/dev/hostile-cases.tsv, markup (</script><img …>,
 #            "><svg onload=x>), a U+202E bidi override, a U+E0041 tag character, 😀×300 and a
@@ -57,11 +60,11 @@ g init -q -b main
 
 # The changes, in node (always there: the parity gate runs web/ with it). The patch_sha
 # rewrites use `git hash-object --no-filters`, the command cb's patch_blob_id runs.
-node --input-type=module - "$MODE" "$DIR" "$REPO/scripts/dev/hostile-cases.tsv" <<'JS'
+node --input-type=module - "$MODE" "$DIR" "$REPO" "$FROM" <<'JS'
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-const [mode, dir, tsv] = process.argv.slice(2);
+const [mode, dir, repo, from] = process.argv.slice(2);
 const read = (p) => readFileSync(`${dir}/${p}`, "utf8");
 const write = (p, s) => writeFileSync(`${dir}/${p}`, s);
 const blob = (p) =>
@@ -86,7 +89,9 @@ const repatch = (slug, change) => {
 };
 
 if (mode === "hostile") {
-  const tsvNeedles = readFileSync(tsv, "utf8")
+  // From <commit>, as the rest of the fixture is, not the working tree.
+  const tsv = execFileSync("git", ["-C", repo, "show", `${from}:scripts/dev/hostile-cases.tsv`], { encoding: "utf8" });
+  const tsvNeedles = tsv
     .split("\n")
     .filter((l) => l !== "" && !l.startsWith("#") && !l.startsWith("case\t"))
     .map((l) => l.split("\t")[3]);
