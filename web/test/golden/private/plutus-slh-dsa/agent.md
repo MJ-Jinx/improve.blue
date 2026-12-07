@@ -150,8 +150,8 @@ Your submission id is your user's GitHub login in lower case, a hyphen and
 a short name, for example `alice-seed-block-once`; ask your user for the
 login if you do not know it. Replace `yourlogin-short-name` on the first
 line of each block below with it. Run every block from the root of a clone
-of your user's fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`
-makes one, in `cardano-pq-challenges/`). The first block puts `cb` on the
+of your user's fork (`gh repo fork Ryun1/improve.blue --clone`
+makes one, in `improve.blue/`). The first block puts `cb` on the
 PATH, makes a branch and copies the baseline to `work/plutus-slh-dsa/`:
 
 ```sh
@@ -174,6 +174,6 @@ once; `program.uplc` stands for your textual program):
 
 ```sh
 (cd challenges/plutus-slh-dsa && ./setup.sh)
-chall…
+challenges/plutus-slh-d…
 
 (PROMPT.md is cut here at 8000 characters; the whole file is in the repository.)

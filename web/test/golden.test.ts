@@ -1,12 +1,14 @@
 // Golden pages: every visual change to the site shows as a diff in review. Each fixture is built
 // from a pinned commit of this repository (so the goldens move with web/ or the pinned cb, never
 // with new results on main), cb feed (the pinned one, on PATH) writes the data at test time, and
-// web/ writes the pages over it. The files web/ owns, bar assets/ (whose source is web/assets/,
-// already in review), are compared with web/test/golden/<name>/. The inputs are never committed.
+// web/ writes the pages over it. The files web/ owns are compared with web/test/golden/<name>/:
+// the pages, and of assets/ only accent.css and favicon.svg, which are generated from site.toml
+// (the rest is web/assets/ byte for byte, already in review). The inputs are never committed.
+// Without cb on PATH these tests skip (scripts/get-cb.sh, then PATH="$PWD/.cb/bin:$PATH").
 //
 //   node --test web/test/golden.test.ts                         compare
 //   WEB_GOLDEN_UPDATE=1 node --test web/test/golden.test.ts     rewrite the goldens (an intended change)
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
@@ -15,8 +17,9 @@ import { dirname, join } from "node:path";
 import { owned } from "../src/site.ts";
 import { checkLinks, rawMarkupProblems, structureProblems, walkHtml } from "./links.ts";
 
-/** The commit every fixture is built from: main when the site was last redesigned. */
-const PIN = "ae70c186516fb3d504d7b5a185205db4749ea8e2";
+/** The commit every fixture is built from: a commit of main. Bump it deliberately, then
+ * regenerate the goldens (WEB_GOLDEN_UPDATE=1) and review their diff. */
+const PIN = "bb6cf936daf44732d6c0427439a51b0fcf644a61";
 const AT = "2026-12-07T00:00:00Z";
 const BASE = "https://improve.blue";
 const REPO = new URL("../../", import.meta.url).pathname;
@@ -47,10 +50,13 @@ function files(dir: string): string[] {
   return out.sort();
 }
 
-/** What web/ owns in `site`, bar assets/: [path, bytes]. */
+/** The two assets generated from site.toml; the other files of assets/ are web/assets/'s. */
+const GENERATED = ["assets/accent.css", "assets/favicon.svg"];
+
+/** What web/ owns in `site`, of assets/ only GENERATED: [path, bytes]. */
 function ownedFiles(site: string): Map<string, Buffer> {
   const data = JSON.parse(readFileSync(join(site, "challenges.json"), "utf8"));
-  const mine = owned(data).filter((o) => o !== "assets/");
+  const mine = [...owned(data).filter((o) => o !== "assets/"), ...GENERATED];
   const out = new Map<string, Buffer>();
   for (const f of files(site)) {
     if (mine.some((o) => (o.endsWith("/") ? f.startsWith(o) : f === o))) out.set(f, readFileSync(join(site, f)));
@@ -59,10 +65,15 @@ function ownedFiles(site: string): Map<string, Buffer> {
 }
 
 const built = new Map<string, string>();
+const temps: string[] = [];
+after(() => {
+  for (const d of temps) rmSync(d, { recursive: true, force: true });
+});
 function build(name: string): string {
   const have = built.get(name);
   if (have !== undefined) return have;
   const work = mkdtempSync(join(tmpdir(), `web-golden-${name}-`));
+  temps.push(work);
   const repo = join(work, "repo");
   const site = join(work, "site");
   run("bash", [join(REPO, "scripts/dev/web-fixture.sh"), "--from", PIN, name, repo], REPO);

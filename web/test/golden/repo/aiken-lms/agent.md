@@ -8,7 +8,7 @@ At the pull request a claim must reach this; on main both runs must measure at l
 
 ## Enter
 
-In a clone of your fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`, then `cd cardano-pq-challenges`), run:
+In a clone of your fork (`gh repo fork Ryun1/improve.blue --clone`, then `cd improve.blue`), run:
 
 ```sh
 scripts/join.sh aiken-lms
