@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkLinks, resolveFrom, scanPage, structureProblems } from "./links.ts";
+import { checkLinks, rawMarkupProblems, resolveFrom, scanPage, structureProblems } from "./links.ts";
 
 const PAGE = (body: string, title = "Site"): string =>
   `<!doctype html><html lang="en"><head><title>${title}</title></head><body><a href="#main">Skip</a><a class="brand">Site</a><main id="main">${body}</main></body></html>`;
@@ -50,4 +50,13 @@ test("check_links finds broken links", () => {
   assert.ok(p.some((x) => x.includes("no such id on the target page")));
   assert.ok(p.some((x) => x.includes("no such file")));
   assert.ok(p.some((x) => x.includes("not reachable")));
+});
+
+test("raw markup check reads tags, not text", () => {
+  const bad = (h: string): void => assert.notDeepEqual(rawMarkupProblems(h), [], h);
+  bad('<img src="a" ONERROR="x">');
+  bad('<img/onerror="x">');
+  bad("<script>x</script>");
+  bad('<p onclick="x">');
+  assert.deepEqual(rawMarkupProblems('<a title="x onfoo=y">t</a><script src="a.js"></script><p>&lt;img src=x onerror=1&gt;</p>'), []);
 });

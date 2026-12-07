@@ -45,7 +45,10 @@ jobs:
           package-manager-cache: false
       - run: scripts/get-cb.sh --github-path
       # With cb on PATH, the golden pages and the other web tests that need it run instead of skipping.
+      # A missing cb fails the tests instead of skipping them.
       - run: node --test "web/test/*.test.*"
+        env:
+          WEB_REQUIRE_CB: "1"
   challenges:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

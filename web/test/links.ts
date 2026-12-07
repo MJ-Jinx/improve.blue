@@ -506,3 +506,18 @@ export function structureProblems(html: string): string[] {
   }
   return p;
 }
+
+/** What a hostile page must not hold: a tag with an event-handler attribute (a name starting `on`,
+ * as the tokens read it, case-insensitively), a `<script>` without `src`, or markup tokens cannot
+ * read (an unparseable tag such as `<img/onerror=x>` is a problem, not a pass). */
+export function rawMarkupProblems(html: string): string[] {
+  const toks = tokens(html);
+  if (typeof toks === "string") return [`unreadable markup: ${toks}`];
+  const p: string[] = [];
+  for (const t of toks) {
+    if (t.t !== "open") continue;
+    for (const [name] of t.attrs) if (name.startsWith("on")) p.push(`<${t.tag}> with the event handler ${name}`);
+    if (t.tag === "script" && get(t.attrs, "src") === undefined) p.push("a <script> without src");
+  }
+  return p;
+}

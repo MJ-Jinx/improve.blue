@@ -26,6 +26,8 @@ import type { Json } from "../src/json.ts";
 const REPO = new URL("../../", import.meta.url).pathname;
 const HAS_CB = spawnSync("cb", ["--version"], { encoding: "utf8" }).status === 0;
 const skip = HAS_CB ? false : "cb is not on PATH";
+// CI sets WEB_REQUIRE_CB=1: a missing cb is then a failure, not a green skip.
+if (!HAS_CB && process.env["WEB_REQUIRE_CB"] === "1") test("cb is on PATH (WEB_REQUIRE_CB=1)", () => assert.fail(skip as string));
 
 /** `cb feed` of `root` (run from `cwd`) into a fresh directory; its challenges.json. */
 function feed(cwd: string, root: string): Json {

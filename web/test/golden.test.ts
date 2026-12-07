@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { owned } from "../src/site.ts";
-import { checkLinks, structureProblems, walkHtml } from "./links.ts";
+import { checkLinks, rawMarkupProblems, structureProblems, walkHtml } from "./links.ts";
 
 /** The commit every fixture is built from: main when the site was last redesigned. */
 const PIN = "ae70c186516fb3d504d7b5a185205db4749ea8e2";
@@ -24,6 +24,8 @@ const GOLDEN = new URL("./golden/", import.meta.url).pathname;
 const UPDATE = process.env["WEB_GOLDEN_UPDATE"] === "1";
 const HAS_CB = spawnSync("cb", ["--version"], { encoding: "utf8" }).status === 0;
 const skip = HAS_CB ? false : "cb is not on PATH (scripts/get-cb.sh, then PATH=\"$PWD/.cb/bin:$PATH\")";
+// CI sets WEB_REQUIRE_CB=1: a missing cb is then a failure, not a green skip.
+if (!HAS_CB && process.env["WEB_REQUIRE_CB"] === "1") test("cb is on PATH (WEB_REQUIRE_CB=1)", () => assert.fail(skip as string));
 
 function run(cmd: string, args: string[], cwd: string): string {
   const r = spawnSync(cmd, args, { cwd, encoding: "utf8" });
@@ -99,9 +101,7 @@ for (const name of ["repo", "hostile", "edge", "private"]) {
     if (name === "hostile") {
       const pages = walkHtml(site).map((rel) => readFileSync(join(site, rel), "utf8"));
       for (const t of pages) {
-        assert.doesNotMatch(t, /<script\b(?![^>]*\bsrc=)/i, "a raw <script> that is not a src one");
-        // The needles appear only as escaped text (`&lt;img src=x onerror=...`): no real tag has the handler.
-        assert.doesNotMatch(t, /<[A-Za-z][^<>]*\son[a-z]+=/, "a tag with an event handler attribute");
+        assert.deepEqual(rawMarkupProblems(t), []);
         assert.doesNotMatch(t, /<img src=x|<svg onload/);
       }
       assert.ok(pages.some((t) => t.includes("&lt;/script&gt;")), "no page shows the escaped needle");
